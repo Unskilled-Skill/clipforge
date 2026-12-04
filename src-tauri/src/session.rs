@@ -92,6 +92,7 @@ pub async fn tick(app: &AppHandle, settings: &crate::clips::Settings, game: Opti
                     if let Err(error) = crate::clips::enforce_storage_cap_preserving_many(&app, &keep) {
                         crate::logs::line(&format!("session cleanup failed: {error}"));
                     }
+                    crate::capture_history::record(&app,"session-saved",None,&format!("Session saved: {done}"));
                     crate::logs::line(&format!("session saved: {done}"));
                     use tauri::Emitter;
                     let _=app.emit("match-metadata-changed",());

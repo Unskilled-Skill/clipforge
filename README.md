@@ -37,13 +37,23 @@ Automatic cleanup also keeps the replay that just finished saving, even if that 
 npm install
 npm run tauri dev     # full app (quit the installed tray instance first — hotkey clash)
 npm run dev           # UI only in a browser, with mock data (src/tauri-shim.ts)
-npm test              # setup workflow tests (Node 22.6+)
+npm test              # frontend regression tests (Node 22.6+)
 .\scripts\dev.ps1     # same as tauri dev, but kills the installed tray instance first
 npm run tauri build -- --bundles nsis
 .\scripts\install.ps1   # rebuild + silent local install + relaunch, no signing/GitHub
 ```
 
 Stack: Tauri 2, React + TypeScript, Rust ([libobs-rs](https://github.com/libobs-rs/libobs-rs) for the embedded OBS engine, `sysinfo`, `notify`), ffmpeg for all media processing.
+
+### Capture and library regression checks
+
+Run `npm run benchmark:library` for measured grouping times at 1,000 and 10,000 clips. Browser preview `?preview=huge` supplies 10,000 fixture clips; choose **Name** sorting to exercise virtualization across the entire list.
+
+Run `.\scripts\capture-regression.ps1` after launching a desktop development build once to install the OBS runtime. This opt-in matrix uses a separate process and temporary recordings. It verifies changing video frames, fitted source dimensions, capture retargeting, audio reconfiguration, engine restart, replay saving and playable sessions. It leaves the recordings in the printed temporary folder for inspection.
+
+Real game hooks, secondary monitors, sleep/resume and physical audio-device changes require the actual games and hardware. In **Settings → Health → Test my setup**, choose each scenario, perform its instructions, save a sample, and confirm its picture and sound. **Recording history** lists the scenarios still awaiting verification and the last 200 capture events. An automated synthetic-source pass does not mark these hardware checks as verified.
+
+Export jobs keep their input settings and destination when queued. Running jobs can be cancelled; failed, cancelled or interrupted jobs can be retried using the current destination. Restarted apps retain the queue history and mark unfinished work as interrupted. Clip exports preserve selected audio; montages use the first mixed track. Highlight decisions and export history stay local to the app.
 
 ## How it works
 

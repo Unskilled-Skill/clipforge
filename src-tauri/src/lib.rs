@@ -1,3 +1,7 @@
+#[cfg(test)]
+mod capture_regression;
+mod capture_history;
+mod export_jobs;
 mod autoclip;
 mod gamesources;
 mod gameicons;
@@ -534,6 +538,8 @@ pub fn run() {
             clips::convert_for_preview,
             clips::gen_thumbnails,
             clips::export_discord,
+            export_jobs::render_export_job,
+            export_jobs::cancel_export_job,
             clips::load_favorites,
             clips::toggle_favorite,
             clips::run_storage_cleanup,
@@ -566,6 +572,8 @@ pub fn run() {
             share::save_share_link,
             share::copy_link,
             supervisor::supervisor_state,
+            capture_history::capture_history,
+            capture_history::record_capture_check,
             elevation::is_running_elevated,
             elevation::restart_elevated,
             elevation::ensure_admin_task,
@@ -588,6 +596,7 @@ pub fn run() {
             static STOPPED: AtomicBool = AtomicBool::new(false);
             let stop_engine = |secs: u64| {
                 if !STOPPED.swap(true, Ordering::Relaxed) {
+                    export_jobs::cancel_all();
                     // The timeout must be built inside the runtime: tokio
                     // timers panic when created outside one.
                     let _ = tauri::async_runtime::block_on(async {

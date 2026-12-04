@@ -1,3 +1,4 @@
+import {HighlightActions} from './HighlightActions';
 import { useEffect, useRef, useState, type CSSProperties } from "react";
 import { CaretLeft, CaretRight, FilmStrip, Play } from "@phosphor-icons/react";
 import { convertFileSrc, invoke } from "./tauri-shim";
@@ -7,7 +8,8 @@ import { matchesHighlightSearch } from "./clip-presentation";
 const duration = (seconds: number) => `${Math.floor(seconds / 60)}:${String(Math.floor(seconds % 60)).padStart(2, "0")}`;
 
 /** A sequence of highlights, rather than a compressed map of match time. */
-export function HighlightStrip({ clips, activeIndex, nowAt, markers, timeLabel, onChoose, search, multikillsOnly, onSearchChange, onMultikillsOnlyChange }: {
+export function HighlightStrip({ clips, activeIndex, nowAt, markers, timeLabel, onChoose, search, multikillsOnly, onSearchChange, onMultikillsOnlyChange, onAdjust, onDismiss, sourceDuration }: {
+  onAdjust:(c:MatchClip,r:[number,number])=>void; onDismiss:(c:MatchClip)=>void; sourceDuration:(c:MatchClip)=>number;
   clips: { c: MatchClip; i: number }[];
   activeIndex: number;
   nowAt: number;
@@ -87,6 +89,7 @@ export function HighlightStrip({ clips, activeIndex, nowAt, markers, timeLabel, 
               <div className="mv-highlight-events" aria-label={`Kill moments in ${title}`}>
                 {times.map((t, n) => <button type="button" key={`${t}-${n}`} style={{ left: `${Math.max(3, Math.min(97, t / seconds * 100))}%` }} aria-label={`Play from kill ${n + 1} at ${duration(t)}`} title={`Kill at ${duration(t)}`} onClick={() => onChoose(i, Math.max(0, t - 2))} />)}
               </div>
+              <HighlightActions key={`${c.id??c.clip.path}:${c.range}`} clip={c} sourceDuration={sourceDuration(c)} onAdjust={onAdjust} onDismiss={onDismiss}/>
             </article>
           );
         })}

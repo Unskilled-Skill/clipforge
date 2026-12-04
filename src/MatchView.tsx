@@ -1,3 +1,4 @@
+import {curateClip,readDecisions,highlightKey,type Decision} from './highlight-curation';
 // Watch a match or browse its highlights. Editing stays in the editor.
 // A full recording remains the playback source when available; otherwise
 // the player runs through the saved clips in sequence.
@@ -49,7 +50,8 @@ const clock = (ms: number) => formatDate(ms, { hour: "numeric", minute: "2-digit
 const mmss = (s: number) => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, "0")}`;
 const RESULT = { won: "Won", lost: "Lost", draw: "Draw" } as const;
 
-export function MatchView({ runs, initialRun, game, icon, starred, onStar, onEdit, onBack }: {
+export function MatchView({ runs, initialRun, game, icon, starred, onStar, onEdit, onBack, onMontage }: {
+  onMontage?:(clips:MatchClip[])=>void;
   runs: MatchRun[];
   initialRun: number;
   game: string;
@@ -68,7 +70,13 @@ export function MatchView({ runs, initialRun, game, icon, starred, onStar, onEdi
   const [highlightSearch, setHighlightSearch] = useState("");
   const [multikillsOnly, setMultikillsOnly] = useState(false);
   const [markers, setMarkers] = useState<Record<string, number[]>>({});
-  const clips = useMemo(() => alignGeneratedHighlights(rawClips, markers), [rawClips, markers]);
+  const [decisions,setDecisions]=useState<Record<string,Decision>>(()=>{try{return readDecisions(localStorage.getItem('clipforge.highlightDecisions'));}catch{return {};}});
+  const [curationError,setCurationError]=useState('');
+  const saveDecision=(next:Record<string,Decision>)=>{try{localStorage.setItem('clipforge.highlightDecisions',JSON.stringify(next));setDecisions(next);setCurationError('');setPicked(0);}catch(e){setCurationError('Could not save highlight choices: '+String(e));}};
+  const hidden=rawClips.filter(c=>!c.full&&decisions[highlightKey(c)]?.dismissed);
+  const restore=()=>{const next={...decisions};for(const c of hidden)next[highlightKey(c)]={...next[highlightKey(c)],dismissed:false};saveDecision(next);};
+  const allClips=useMemo(()=>alignGeneratedHighlights(rawClips,markers),[rawClips,markers]);
+  const clips = useMemo(() => allClips.filter(c=>c.full||!decisions[highlightKey(c)]?.dismissed).map(c=>curateClip(c,decisions[highlightKey(c)],(()=>{const original=rawClips.find(r=>r.full&&r.clip.path===c.clip.path)??rawClips.find(r=>r.id===c.id&&r.clip.path===c.clip.path)??c;return(original.end-original.start)/1000;})())), [allClips,decisions,rawClips]);
   const video = useRef<HTMLVideoElement>(null);
   const side = useRef<HTMLElement>(null);
   const sideKey = useRef("");
@@ -78,6 +86,9 @@ export function MatchView({ runs, initialRun, game, icon, starred, onStar, onEdi
   // A full match recording, when there is one, is what plays.
   const full = clips.find((c) => c.full);
   const source = full ?? current;
+  const sourceStart=source?source.start-(source.range?.[0]??0)*1000:0;
+
+  useEffect(()=>{const v=video.current;if(!v||full||!source?.range)return;const [start,end]=source.range;if(v.currentTime<start||v.currentTime>=end){v.currentTime=start;setNow(start);}},[full,source?.clip.path,source?.range?.[0],source?.range?.[1]]);
 
   // Audio tracks of what's playing (game, voice, mic...): pick which to hear.
   // The choice is remembered by role, so it carries over to other matches.
@@ -125,11 +136,11 @@ export function MatchView({ runs, initialRun, game, icon, starred, onStar, onEdi
 
   // The game on real time: from the first clip's start to the last one's end.
   const span = useMemo(() => {
-    if (!clips.length) return { start: 0, end: 1, total: 1 };
-    const start = Math.min(...clips.map((c) => c.start));
-    const end = Math.max(...clips.map((c) => c.end));
+    if (!allClips.length) return { start: 0, end: 1, total: 1 };
+    const start = Math.min(...allClips.map((c) => c.start));
+    const end = Math.max(...allClips.map((c) => c.end));
     return { start, end, total: Math.max(1000, end - start) };
-  }, [clips]);
+  }, [allClips]);
   // A full recording already holds every kill; the clips repeat them.
   const kills = killEvents(clips, markers);
   // Rounds on the game's clock: each round's earliest start and latest end
@@ -138,7 +149,7 @@ export function MatchView({ runs, initialRun, game, icon, starred, onStar, onEdi
     const byNumber = new Map<number, { number: number; start: number; end: number; result: "won" | "lost" | "draw" | null }>();
     // A full recording knows every round; otherwise piece them together
     // from the clips.
-    const sources = clips.some((c) => c.full && c.rounds?.length) ? clips.filter((c) => c.full) : clips;
+    const sources = allClips.some((c) => c.full && c.rounds?.length) ? allClips.filter((c) => c.full) : allClips;
     for (const c of sources) {
       for (const r of c.rounds ?? []) {
         const start = c.start + r.start * 1000;
@@ -148,7 +159,7 @@ export function MatchView({ runs, initialRun, game, icon, starred, onStar, onEdi
       }
     }
     return [...byNumber.values()].sort((a, b) => a.start - b.start);
-  }, [clips]);
+  }, [allClips]);
   // Games with their own clock (League) are read on it: "14:32" into the
   // game. Others count minutes from the first clip.
   const zero = run?.clockStart ?? span.start;
@@ -174,12 +185,13 @@ export function MatchView({ runs, initialRun, game, icon, starred, onStar, onEdi
       } else pendingSeek.current = t;
       return;
     }
+    at += clips[index].range?.[0]??0;
     if (index === picked && video.current && video.current.readyState >= 1) {
       video.current.currentTime = at;
       if (play) void video.current.play().catch(() => {});
       return;
     }
-    pendingSeek.current = at;
+    if(video.current?.readyState&&clips[index].clip.path===source?.clip.path){video.current.currentTime=at;if(play)void video.current.play().catch(()=>{});}else pendingSeek.current=at;
     setPicked(index);
     setNow(at);
   }
@@ -215,7 +227,7 @@ export function MatchView({ runs, initialRun, game, icon, starred, onStar, onEdi
 
   function stepRound(dir: 1 | -1) {
     if (!rounds.length) return;
-    const at = source.start + (video.current?.currentTime ?? now) * 1000;
+    const at = sourceStart + (video.current?.currentTime ?? now) * 1000;
     // The round the playhead is in, or the last one that started before it.
     let here = -1;
     rounds.forEach((r, i) => { if (r.start <= at) here = i; });
@@ -249,12 +261,12 @@ export function MatchView({ runs, initialRun, game, icon, starred, onStar, onEdi
     return (
       <section className="st-session-view st-mv">
         <header className="st-mv-head"><button className="st-ghost" onClick={onBack}><ArrowLeft size={14} /> Library</button></header>
-        <p className="st-session-note st-mv-empty">These clips are no longer in the library.</p>
+        <p className="st-session-note st-mv-empty">{hidden.length?"All highlights are dismissed. Your recordings are still in the library.":"These clips are no longer in the library."}</p>{hidden.length>0&&<button className="st-ghost" onClick={restore}>Restore dismissed highlights</button>}
       </section>
     );
   }
 
-  const nowAt = source.start + now * 1000;
+  const nowAt = sourceStart + now * 1000;
   const title = withoutResult(run.label.split(" · ").slice(1).join(" · ") || run.label);
   const champion = run.playerStats?.champion ?? undefined;
   const playerFacts = matchPlayerFacts(run.playerStats);
@@ -338,13 +350,14 @@ export function MatchView({ runs, initialRun, game, icon, starred, onStar, onEdi
           aria-label={`Playing ${full ? "the full match" : current.title}`}
           onClick={togglePlay}
           onLoadedMetadata={(e) => {
+            if(pendingSeek.current===null&&source.range)e.currentTarget.currentTime=source.range[0];
             if (pendingSeek.current !== null) {
               e.currentTarget.currentTime = pendingSeek.current;
               pendingSeek.current = null;
             }
             if (keepPlaying.current) void e.currentTarget.play().catch(() => {});
           }}
-          onTimeUpdate={(e) => setNow(e.currentTarget.currentTime)}
+          onTimeUpdate={(e) => {const v=e.currentTarget;setNow(v.currentTime);if(!full&&source.range&&v.currentTime>=source.range[1]){if(picked<clips.length-1)choose(picked+1,0,true);else v.pause();}}}
           onPlay={() => setPlaying(true)}
           onPause={() => setPlaying(false)}
           onEnded={() => {
@@ -460,7 +473,8 @@ export function MatchView({ runs, initialRun, game, icon, starred, onStar, onEdi
           const offset = (event.at - clips[index].start) / 1000 - 3;
           choose(index, full ? offset : Math.max(0, offset), playing);
         }} onSeek={seekMatch} />
-      <HighlightStrip key={run.key} clips={browsable}
+      <div className="curation-toolbar">{hidden.length>0&&<button className="st-ghost" onClick={restore}>Restore {hidden.length} dismissed highlights</button>}<button className="st-ghost" disabled={parts.length<2||!onMontage} onClick={()=>onMontage?.(parts.map(p=>p.c))}>Queue montage of {parts.length} highlights</button>{curationError&&<p role="alert">{curationError}</p>}</div>
+      <HighlightStrip onDismiss={c=>saveDecision({...decisions,[highlightKey(c)]:{...decisions[highlightKey(c)],dismissed:true}})} onAdjust={(c,range)=>saveDecision({...decisions,[highlightKey(c)]:{...decisions[highlightKey(c)],range}})} sourceDuration={c=>{const source=rawClips.find(p=>p.full&&p.clip.path===c.clip.path);return source?(source.end-source.start)/1000:(rawClips.find(p=>highlightKey(p)===highlightKey(c))!.end-rawClips.find(p=>highlightKey(p)===highlightKey(c))!.start)/1000;}} key={run.key} clips={browsable}
         activeIndex={activeIdx} nowAt={nowAt} markers={markers}
         search={highlightSearch} multikillsOnly={multikillsOnly} onSearchChange={setHighlightSearch} onMultikillsOnlyChange={setMultikillsOnly}
         timeLabel={(ms) => run.clockStart ? `${gameClock(ms)} in game` : clock(ms)}

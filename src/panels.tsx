@@ -1,3 +1,4 @@
+import {CaptureHistory} from './CaptureHistory';
 // Panels extracted from App.tsx: settings page, onboarding walkthrough and
 // the two app-picker modals. All state stays in App — these are pure views
 // over props, so App.tsx keeps the data flow while this file keeps the bulk.
@@ -662,6 +663,7 @@ export function HealthPanel({ onTestSetup }: { onTestSetup: () => void }) {
         <summary>{diagnosticsOpen ? "Hide healthy diagnostics" : `Show ${checks.filter((c) => c.ok).length} healthy checks`}</summary>
         <ul className="health-list">{checks.filter((c) => c.ok).map(renderCheck)}</ul>
       </details>}
+      <CaptureHistory />
       {fixError && <span className="field-hint" role="alert">{fixError}</span>}
       <div className="set-row">
         <button className="btn-ghost" onClick={onTestSetup}>Test my setup</button>

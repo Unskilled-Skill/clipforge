@@ -1,4 +1,11 @@
-import { Fragment, Suspense, lazy, useCallback, useEffect, useRef, useState } from "react";
+import "./workflows.css";
+import {useClipMedia} from './use-clip-media';
+import {VirtualTableBody,LazyTableRow} from './VirtualTableBody';
+import {clipTime,guessThumb,discordKbps,formatSize,formatDuration,relativeTime,isEdit,isSession,gameOf,gameColor} from './app-presentation';
+import {buildLibraryGroups} from './library-model';
+import {useExportQueue} from './use-export-queue';
+import {ExportQueuePanel} from './ExportQueuePanel';
+import { Fragment, Suspense, lazy, useMemo, useCallback, useEffect, useRef, useState } from "react";
 import { formatDate } from "./format-date";
 import { gameName, momentTitle, killBadge, clipKillCount, matchesClipSearch } from "./clip-presentation";
 import { moveItem } from "./clip-selection";
@@ -6,9 +13,9 @@ import { createSettingsWriter } from "./settings-save";
 import { useMediaQuery } from "./use-media-query";
 import { SetupCheck } from "./SetupCheck";
 import { StudioCommands, type StudioCommand } from "./StudioCommands";
-import { isSessionRecording, recentSessions, latestClipForExport } from "./studio-data";
+import { recentSessions, latestClipForExport } from "./studio-data";
 import { sessionPlaybackClips } from "./session-playback";
-import { matchLabel, recordingMatchLabel, roundLabel } from "./match-presentation";
+import { recordingMatchLabel, roundLabel } from "./match-presentation";
 import { isDiscordApp } from "./app-blacklist";
 import { confirmDialog, convertFileSrc, getVersion, invoke, isTauri, listen, openDialog } from "./tauri-shim";
 import { getCurrentWindow } from "@tauri-apps/api/window";
@@ -48,7 +55,6 @@ import {
   X,
 } from "@phosphor-icons/react";
 import { AppPickerModal, Modal, OnboardingModal, SettingsPage, VcPickerModal, voiceAppsOf } from "./panels";
-import { dateBucket, sessionIndices, sessionLabel, libraryRunKey, orderRunItems, runContentsLabel, recordingSessionKey, editSourceStem, placeEditsAfterSources } from "./library-groups";
 import { keepTrack, streamsForIds, trackLabels, withoutOverlaps, type TrackRole } from "./audio-tracks";
 import { TimelineController } from "./timeline/controller";
 import { Filmstrip, KillMarkers, Ruler } from "./timeline/parts";
@@ -72,97 +78,6 @@ const SessionView=lazy(()=>import("./SessionView").then(module=>({default:module
 const MatchView = lazy(() => import("./MatchView").then((module) => ({ default: module.MatchView })));
 
 // Editor times all read m:ss.t ("0:12.4"); lengths as seconds ("19.2 s").
-function clipTime(s: number) {
-  const tenths = Math.max(0, Math.round(s * 10));
-  const m = Math.floor(tenths / 600);
-  const sec = (tenths % 600) / 10;
-  return `${m}:${sec.toFixed(1).padStart(4, "0")}`;
-}
-
-// Thumbnails live at a deterministic path next to the clip, so a card can
-// show one before the backend confirms it exists (broken loads fall back
-// to the placeholder underneath).
-function guessThumb(clipPath: string) {
-  const slash = clipPath.lastIndexOf("/");
-  const name = clipPath.slice(slash + 1);
-  return `${clipPath.slice(0, slash)}/.thumbs/${name}.jpg`;
-}
-
-// Video bitrate a size-budgeted export gets for a given duration.
-function discordKbps(seconds: number, budgetMb = 10) {
-  return Math.max(200, (budgetMb * 8192 * 0.94) / seconds - 96);
-}
-
-function formatSize(bytes: number) {
-  const gb = 1024 ** 3;
-  if (bytes >= gb) return `${(bytes / gb).toFixed(1)} GB`;
-  if (bytes >= 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
-  return `${Math.round(bytes / 1024)} KB`;
-}
-
-function formatDuration(s: number) {
-  if (!s || !isFinite(s)) return "";
-  const m = Math.floor(s / 60);
-  const sec = Math.floor(s % 60);
-  return `${m}:${sec.toString().padStart(2, "0")}`;
-}
-
-function relativeTime(ms: number) {
-  const diff = Date.now() - ms;
-  const mins = Math.floor(diff / 60000);
-  if (mins < 1) return "just now";
-  if (mins < 60) return `${mins}m ago`;
-  const hours = Math.floor(mins / 60);
-  if (hours < 24) return `${hours}h ago`;
-  const days = Math.floor(hours / 24);
-  if (days < 30) return `${days}d ago`;
-  return new Date(ms).toLocaleDateString();
-}
-
-const GAME_COLORS: Record<string, string> = {
-  valorant: "#c4a0ec",
-  cs2: "#f5a623",
-  apex: "#ff8c42",
-  r5apex: "#ff8c42",
-  rocketleague: "#3a7dff",
-  overwatch: "#f77f00",
-  rainbowsix: "#f0d43a",
-  r6: "#f0d43a",
-  marathon: "#42d7c8",
-  arenabreakout: "#8ce99a",
-  fortnite: "#a78bfa",
-  hunt: "#c92a2a",
-  lol: "#3bc9db",
-  deeprock: "#fab005",
-  edits: "#8a8f9a",
-};
-
-// Output of a ClipForge edit (trim/export/gif/frame/montage) rather than a
-// recording — grouped under "Edits" so game groups stay clean.
-function isEdit(name: string) {
-  return /_discord\.|_trim_|_gif\.gif$|_frame_|^Montage_/.test(name);
-}
-
-// "<Game> Session <date time>.mp4" from full-session recording.
-const isSession = isSessionRecording;
-
-function gameOf(clip: ClipInfo) {
-  if (isEdit(clip.name)) return "Edits";
-  // "<Game> <timestamp>.mp4" — anything without that shape (UUIDs,
-  // one-word names) groups under "Other".
-  const first = clip.name.split(" ")[0];
-  if (first === clip.name || first.length > 24) return "Other";
-  return first;
-}
-
-function gameColor(game: string) {
-  const key = game.toLowerCase();
-  for (const [k, v] of Object.entries(GAME_COLORS)) {
-    if (key.includes(k)) return v;
-  }
-  return "#7fe6d7";
-}
-
 // The game's own icon once ClipForge has cached it from the game's .exe;
 // until then a dot in the game's colour. Edits (trims, exports, GIFs) get scissors.
 function GameMark({ game, icons }: { game: string; icons: Record<string, string> }) {
@@ -246,7 +161,8 @@ function App() {
       return {};
     }
   });
-  const [exporting, setExporting] = useState(false);
+  const exporting = false;
+  const exports = useExportQueue();
   const [undoDelete, setUndoDelete] = useState<{ id: string; clip: ClipInfo } | null>(null);
   const [deleting, setDeleting] = useState(false);
   const [restoring, setRestoring] = useState(false);
@@ -271,9 +187,10 @@ function App() {
   const [reorderNotice, setReorderNotice] = useState("");
   const [mixerOpen, setMixerOpen] = useState(false);
   const [audioNotice, setAudioNotice] = useState("");
-  const [trackRoles, setTrackRoles] = useState<TrackRole[]>(["mix"]);
+  const media=useClipMedia();
+  const {trackRoles,clipFps,trackWaves,filmstrip,killMarkers}=media;
   // Frame rate of the open clip, so arrow keys step exactly one frame.
-  const [clipFps, setClipFps] = useState(30);
+
   const [playing, setPlaying] = useState(false);
   // Library groups folded shut, and older groups (folded by default) that
   // were opened; both remembered between runs.
@@ -317,13 +234,13 @@ function App() {
   const [audioKeep, setAudioKeep] = useState<Set<number>>(new Set([0]));
   // Per-track export gain, 1 = unchanged. Applied in the ffmpeg mix.
   const [trackGain, setTrackGain] = useState<Record<number, number>>({});
-  const [trackWaves, setTrackWaves] = useState<{ track: number; waveform: string }[]>([]);
+
   // Filmstrip image for the editor's video lane (10 tiled frames).
-  const [filmstrip, setFilmstrip] = useState<string | null>(null);
+
   const [montageSel, setMontageSel] = useState<Set<string>>(new Set());
-  const [montaging, setMontaging] = useState(false);
+  const montaging = false;
   // Kill timestamps (seconds) for the open clip, from the auto-clip sidecar.
-  const [killMarkers, setKillMarkers] = useState<number[]>([]);
+
   // Last trim range per clip, persisted — montage cuts each clip to this.
   const [trimRanges, setTrimRanges] = useState<Record<string, [number, number]>>(() => {
     try {
@@ -549,6 +466,9 @@ function App() {
     }
   }, []);
 
+  const finishedExports=exports.jobs.filter(j=>j.status==='succeeded').length;
+  useEffect(()=>{if(finishedExports)void refreshClips();},[finishedExports,refreshClips]);
+
   useEffect(() => {
     gameRunningRef.current = !!sup?.game;
     if (!sup?.game && thumbsPendingRef.current) refreshClips();
@@ -714,7 +634,7 @@ function App() {
     const counts: Record<string, number> = {};
     async function worker() {
       while (pending.length && !cancelled) {
-        const clip = pending.shift()!;
+        const clip = pending.pop()!;
         try { counts[clip.path] = (await invoke<number[]>("load_markers", { input: clip.path })).length; }
         catch { /* Missing sidecars are ordinary recordings. */ }
       }
@@ -1041,10 +961,7 @@ function App() {
     }
   }
 
-  const selectionGeneration = useRef(0);
   function selectClip(clip: ClipInfo, range?: [number, number]) {
-    const generation = ++selectionGeneration.current;
-    const current = () => generation === selectionGeneration.current;
     setPlayerReload(n => n + 1);
     setSessionClip(null);
     setShowSettings(false);
@@ -1058,37 +975,13 @@ function App() {
     const mem = audioMemory[clip.path];
     setAudioKeep(new Set(mem?.keep ?? [0]));
     setTrackGain(mem?.gain ?? {});
-    setTrackRoles(["mix"]);
-    setTrackWaves([]);
     perTrackOk.current = false;
     configuredTracks.current = new Set();
     trackAudioRefs.current = {};
     setRenaming(false);
-    setKillMarkers([]);
-    invoke<number[]>("load_markers", { input: clip.path })
-      .then((m) => { if (current()) setKillMarkers(m ?? []); })
-      .catch(() => {});
-    setClipFps(settings?.video_fps || 30);
-    invoke<number>("clip_fps", { input: clip.path })
-      .then((fps) => { if (current() && fps > 0) setClipFps(fps); })
-      .catch(() => {});
-    invoke<TrackRole[]>("audio_track_roles", { input: clip.path })
-      .then((roles) => {
-        if (!current()) return;
-        setTrackRoles(roles.length ? roles : ["mix"]);
-        // New clips start from the default export tracks (Settings › Split
-        // audio). A remembered selection from before overlap handling may
-        // double sound (mix + game): keep the specific tracks.
-        setAudioKeep((prev) => withoutOverlaps(mem?.keep ? prev : new Set(streamsForIds(settings?.export_tracks ?? [0], roles)), roles));
-      })
-      .catch(() => {});
-    invoke<{ track: number; waveform: string }[]>("gen_waveforms", { input: clip.path })
-      .then(waves => { if (current()) setTrackWaves(waves); })
-      .catch(() => {});
-    setFilmstrip(null);
-    invoke<string>("gen_filmstrip", { input: clip.path })
-      .then(strip => { if (current()) setFilmstrip(strip); })
-      .catch(() => {});
+    media.load(clip.path,settings?.video_fps||30,roles=>{
+      setAudioKeep(prev=>withoutOverlaps(mem?.keep?prev:new Set(streamsForIds(settings?.export_tracks??[0],roles)),roles));
+    });
   }
 
   function openClip(clip: ClipInfo) {
@@ -1135,23 +1028,11 @@ function App() {
 
   // Whole clip, default audio, sized to the chosen Discord tier. Trims and
   // per-track audio stay in the editor.
-  async function exportClipForDiscord(clip: ClipInfo, mb: number) {
-    setExporting(true);
-    setError(null);
-    try {
-      // Default export tracks from Settings › Split audio, matched to the
-      // tracks this clip actually has.
-      const roles = await invoke<TrackRole[]>("audio_track_roles", { input: clip.path });
-      const tracks = streamsForIds(settings?.export_tracks ?? [0], roles).map((t) => [t, 1]);
-      await invoke<string>("export_discord", { input: clip.path, targetMb: mb, start: 0, end: 0, audioTracks: tracks });
-      showToast("Exported and copied to clipboard — Ctrl+V in Discord");
-      await refreshClips();
-    } catch (e) {
-      setError(`Could not export for Discord. Check that the source clip is available and the clips drive has free space, then try again. Details: ${String(e)}`);
-    } finally {
-      setExporting(false);
-      setExportPct(null);
-    }
+  async function exportClipForDiscord(clip:ClipInfo,mb:number){
+    try { const roles=await invoke<TrackRole[]>('audio_track_roles',{input:clip.path});
+      exports.queue.enqueue(clip.name,{kind:'discord',input:clip.path,targetMb:mb,start:0,end:0,audioTracks:streamsForIds(settings?.export_tracks??[0],roles).map(t=>[t,1]),outputDir:exports.destination||settingsRef.current!.clips_dir});
+      exports.setOpen(true);
+    }catch(e){setError(String(e));}
   }
 
   function toggleMontage(clip: ClipInfo) {
@@ -1199,38 +1080,15 @@ function App() {
     });
   }
 
-  async function exportMontage() {
-    setMontaging(true);
-    setError(null);
-    try {
-      // Cut order = selection order (Sets iterate in insertion order; the
-      // numbered badges on the cards show it). Each clip is cut to its
-      // saved trim range (start=end=0 → whole clip).
-      const inputs = [...montageSel]
-        .map((p) => clips.find((c) => c.path === p))
-        .filter((c): c is ClipInfo => !!c)
-        .map((c) => {
-          const r = trimRanges[c.path];
-          return { path: c.path, start: r?.[0] ?? 0, end: r?.[1] ?? 0 };
-        });
-      const newPath = await invoke<string>("export_montage", { inputs });
-      showToast(`Montage of ${inputs.length} clips saved — opening it`);
-      setMontageSel(new Set());
-      await refreshClips();
-      // Same flow as trim: land in the result, not back in the grid
-      // wondering where it went.
-      const name = newPath.split("/").pop() ?? "";
-      selectClip({ path: newPath, name, modified_ms: Date.now(), size_bytes: 0 });
-    } catch (e) {
-      setError(`Could not save the montage. Check that all selected clips are available and the clips drive has free space, then try again. Details: ${String(e)}`);
-    } finally {
-      setMontaging(false);
-      setExportPct(null);
-    }
+  function queueHighlights(highlights:import('./MatchView').MatchClip[]){
+    try{exports.queue.enqueue('Match highlights · '+highlights.length,{kind:'montage',inputs:highlights.map(c=>({path:c.clip.path,start:c.range?.[0]??0,end:c.range?.[1]??0})),outputDir:exports.destination||settingsRef.current!.clips_dir});exports.setOpen(true);}catch(e){setError(String(e));}
+  }
+  async function exportMontage(){
+    try {const inputs=[...montageSel].map(path=>({path,start:trimRanges[path]?.[0]??0,end:trimRanges[path]?.[1]??0}));
+      exports.queue.enqueue('Montage · '+inputs.length+' clips',{kind:'montage',inputs,outputDir:exports.destination||settingsRef.current!.clips_dir});exports.setOpen(true);
+    }catch(e){setError(String(e));}
   }
 
-  // Per-day cleanup: every clip of that day that isn't starred goes to the
-  // Recycle Bin (recoverable), after a confirm that names the count.
   async function clearUnstarred(day: string, dayClips: ClipInfo[]) {
     const paths = dayClips.filter((c) => !favorites.includes(c.path)).map((c) => c.path);
     if (paths.length === 0) return;
@@ -1541,8 +1399,9 @@ function App() {
       } else if (!showSettings && (e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "a") {
         e.preventDefault();
         setMontageSel(new Set(visibleClips.map((c) => c.path)));
-      } else if (!showSettings && e.key === "Delete" && montageSel.size > 0) {
-        deleteSelected();
+      } else if (!showSettings && e.key === "Delete" && !e.repeat) {
+        if (montageSel.size > 0) { e.preventDefault(); void deleteSelected(); }
+        else if (focusIdx >= 0 && visibleClips[focusIdx]) { e.preventDefault(); void deleteClip(visibleClips[focusIdx]); }
       } else if (!showSettings && !e.ctrlKey && !e.metaKey && !e.altKey && focusIdx >= 0 && visibleClips[focusIdx] && (e.key === " " || e.key.toLowerCase() === "s")) {
         e.preventDefault();
         if (e.key.toLowerCase() === "s") void toggleFavorite(visibleClips[focusIdx]);
@@ -1558,6 +1417,7 @@ function App() {
         const position = drawn.indexOf(focusIdx);
         const next = drawn[position < 0 ? 0 : Math.max(0, Math.min(drawn.length - 1, position + delta))] ?? -1;
         if (next < 0) return;
+        focusPath.current=visibleClips[next].path;
         setFocusIdx(next);
         document.querySelector<HTMLElement>(`.st-table .st-row[data-clip-path="${CSS.escape(visibleClips[next].path)}"]`)?.focus();
       } else if (
@@ -1862,26 +1722,10 @@ function App() {
     }
   }
 
-  async function exportDiscord() {
-    if (!selected || trimEnd <= trimStart) return;
-    setExporting(true);
-    setError(null);
-    try {
-      await invoke<string>("export_discord", {
-        input: selected.path,
-        targetMb,
-        start: trimStart,
-        end: trimEnd,
-        audioTracks: [...audioKeep].sort((a, b) => a - b).map((t) => [t, trackGain[t] ?? 1]),
-      });
-      showToast("Exported and copied to clipboard — Ctrl+V in Discord");
-      await refreshClips();
-    } catch (e) {
-      setError(`Could not export for Discord. Check that the source clip is available and the clips drive has free space, then try Export and copy again. Details: ${String(e)}`);
-    } finally {
-      setExporting(false);
-      setExportPct(null);
-    }
+  async function exportDiscord(){
+    if(!selected||trimEnd<=trimStart)return;
+    try { exports.queue.enqueue(selected.name,{kind:'discord',input:selected.path,targetMb,start:trimStart,end:trimEnd,audioTracks:[...audioKeep].sort((a,b)=>a-b).map(t=>[t,trackGain[t]??1]),outputDir:exports.destination||settingsRef.current!.clips_dir});exports.setOpen(true); }
+    catch(e){setError(String(e));}
   }
 
   const blackCount = clips.filter((c) => blackMap[c.path]).length;
@@ -1908,6 +1752,44 @@ function App() {
     return () => window.removeEventListener("keydown", onKey);
   });
 
+  const inLibraryView = (c: ClipInfo, view: string) => {
+    switch (view) {
+      case "all":
+        return true;
+      case "favorites":
+        return favorites.includes(c.path);
+      case "multikills":
+        return clipKillCount(c.name, markerCounts[c.path] ?? 0) >= 2;
+      case "sessions":
+        return isSession(c.name) || recordingMetadata[c.path]?.is_session;
+      default:
+        return gameOf(c) === view;
+    }
+  };
+  const visibleClips = useMemo(() => clips
+    .filter(
+      (c) =>
+        inLibraryView(c, gameFilter) &&
+        matchesClipSearch(c.name, gameOf(c), markerCounts[c.path] ?? 0, search)
+    )
+    .sort((a, b) => {
+      switch (sortBy) {
+        case "oldest":
+          return a.modified_ms - b.modified_ms;
+        case "kills":
+          return clipKillCount(b.name, markerCounts[b.path] ?? 0) - clipKillCount(a.name, markerCounts[a.path] ?? 0) || b.modified_ms - a.modified_ms;
+        case "largest":
+          return b.size_bytes - a.size_bytes;
+        case "longest":
+          return (thumbs[b.path]?.duration ?? 0) - (thumbs[a.path]?.duration ?? 0);
+        case "name":
+          return a.name.localeCompare(b.name);
+        default:
+          return b.modified_ms - a.modified_ms;
+      }
+    }),[clips,gameFilter,search,favorites,recordingMetadata,markerCounts,thumbs,sortBy]);
+
+  const clipGroups = useMemo(()=>buildLibraryGroups(visibleClips,clips,sortBy,thumbs,recordingMetadata,markerCounts),[visibleClips,clips,sortBy,thumbs,recordingMetadata,markerCounts]);
   if (booting || !settings) {
     return (
       <div className="app-frame">
@@ -1929,20 +1811,7 @@ function App() {
 
   const games = [...new Set(clips.map(gameOf))].sort();
   // Sidebar views share the game filter's slot: "all", the smart lists, or a game.
-  const inLibraryView = (c: ClipInfo, view: string) => {
-    switch (view) {
-      case "all":
-        return true;
-      case "favorites":
-        return favorites.includes(c.path);
-      case "multikills":
-        return clipKillCount(c.name, markerCounts[c.path] ?? 0) >= 2;
-      case "sessions":
-        return isSession(c.name) || recordingMetadata[c.path]?.is_session;
-      default:
-        return gameOf(c) === view;
-    }
-  };
+
   const libraryViews = [
     { key: "all", label: "All clips", Icon: FilmStrip },
     { key: "multikills", label: "Multikills", Icon: Crosshair },
@@ -1963,185 +1832,21 @@ function App() {
     }, 120);
   };
   const openLibraryView = (view: string) => {
-    ++selectionGeneration.current;
+    media.cancel();
     setMatchView(null);
     setShowSettings(false);
     setSelected(null);
     setSessionClip(null);
     setGameFilter(view);
   };
-  const visibleClips = clips
-    .filter(
-      (c) =>
-        inLibraryView(c, gameFilter) &&
-        matchesClipSearch(c.name, gameOf(c), markerCounts[c.path] ?? 0, search)
-    )
-    .sort((a, b) => {
-      switch (sortBy) {
-        case "oldest":
-          return a.modified_ms - b.modified_ms;
-        case "kills":
-          return clipKillCount(b.name, markerCounts[b.path] ?? 0) - clipKillCount(a.name, markerCounts[a.path] ?? 0) || b.modified_ms - a.modified_ms;
-        case "largest":
-          return b.size_bytes - a.size_bytes;
-        case "longest":
-          return (thumbs[b.path]?.duration ?? 0) - (thumbs[a.path]?.duration ?? 0);
-        case "name":
-          return a.name.localeCompare(b.name);
-        default:
-          return b.modified_ms - a.modified_ms;
-      }
-    });
+
   const totalSize = formatSize(clips.reduce((a, c) => a + c.size_bytes, 0));
 
   // Library sessions: sorted by date, clips group by the day they were
   // recorded ("Today · Valorant, CS2 · 6 clips · 1.4 GB"). Other sorts
   // stay one grid. Flat indices are kept for the keyboard focus.
-  const clipGroups = (() => {
-    const items = visibleClips.map((c, i) => ({ c, i }));
-    type Items = typeof items;
-    type Group = {
-      key: string;
-      /** The time bucket or session (fold key), its header and summary. */
-      date: string;
-      recent: boolean;
-      label: string;
-      meta: string;
-      dayItems: Items;
-      /** One match, or one stretch of play in one game: its own fold. */
-      runKey: string;
-      runRecent: boolean;
-      runGame: string;
-      runLabel: string;
-      runMeta: string;
-      items: Items;
-    };
-    if (sortBy !== "newest" && sortBy !== "oldest" && sortBy !== "sessions") {
-      return [{ key: "all", date: "", recent: true, label: "", meta: "", dayItems: items, runKey: "", runRecent: true, runGame: "", runLabel: "", runMeta: "", items }] as Group[];
-    }
-    // Clips group by time bucket (days for the last week, then weeks,
-    // months, years) or play session; inside that, by match when the game
-    // reports one, otherwise by stretch of play in one game. Cleanup acts
-    // on the whole bucket.
-    const now = Date.now();
-    const RUN_GAP_MS = 45 * 60 * 1000;
-    const sessionOf = sortBy === "sessions" ? sessionIndices(items.map(({ c }) => c.modified_ms)) : [];
-    const sessionStart = new Map<number, number>();
-    sessionOf.forEach((n, k) => sessionStart.set(n, items[k].c.modified_ms));
-    const bucketOf = (k: number) => {
-      if (sortBy !== "sessions") return dateBucket(items[k].c.modified_ms, now);
-      const start = sessionStart.get(sessionOf[k]) ?? items[k].c.modified_ms;
-      return { key: `s:${start}`, label: sessionLabel(start, now), recent: now - items[k].c.modified_ms < 7 * 86400000 };
-    };
-    const matchOf = (c: ClipInfo) => (recordingMetadata[c.path]?.matches.length === 1 ? recordingMetadata[c.path].matches[0].info : null);
-    const sessionFamilies = new Set(clips.filter(c => isSession(c.name) || recordingMetadata[c.path]?.is_session).map(c => recordingSessionKey(c.name)).filter(Boolean));
-    const familyOf = (c: ClipInfo) => {
-      const key = recordingSessionKey(c.name);
-      return key && sessionFamilies.has(key) ? key : null;
-    };
-    const matchIdentity = (c: ClipInfo) => {
-      const match = matchOf(c);
-      return match ? libraryRunKey(gameOf(c), match.id, c.path) : familyOf(c);
-    };
-    const isRecording = (c: ClipInfo) => isSession(c.name) || !!recordingMetadata[c.path]?.is_session;
-    // A match stays whole: all its clips go where its latest clip falls,
-    // even if the game ran past midnight or into a new week.
-    const latestOfMatch = new Map<string, number>();
-    items.forEach((it, k) => {
-      const id = matchIdentity(it.c);
-      const best = id ? latestOfMatch.get(id) : undefined;
-      if (id && (best === undefined || it.c.modified_ms > items[best].c.modified_ms)) latestOfMatch.set(id, k);
-    });
-    const matchBucket = new Map([...latestOfMatch].map(([id, k]) => [id, bucketOf(k)]));
-    const groups: Group[] = [];
-    const knownMatches = new Map<string, Group>();
-    // Your edits and exports go with the clip they were made from, in its
-    // match, not loose on the day they were exported.
-    const byStem = new Map(items.map((it) => [it.c.name.replace(/\.[^.]+$/, ""), it]));
-    const sourceOf = (c: ClipInfo) => { const stem = editSourceStem(c.name); return stem ? byStem.get(stem) : undefined; };
-    const groupOf = new Map<string, Group>();
-    const placed: Items = [];
-    let lastAt = 0;
-    items.forEach((it, k) => {
-      if (sourceOf(it.c)) { placed.push(it); return; }
-      const match = matchOf(it.c);
-      const identity = matchIdentity(it.c);
-      const bucket = (identity && matchBucket.get(identity)) || bucketOf(k);
-      const game = gameOf(it.c);
-      const matchKey = identity ? `${bucket.key}:${identity}` : null;
-      const existing = matchKey ? knownMatches.get(matchKey) : undefined;
-      if (existing) {
-        existing.items.push(it);
-        groupOf.set(it.c.path, existing);
-        // Do not join an unknown recording across an intervening known match.
-        lastAt = 0;
-        return;
-      }
-      let g: Group | undefined = groups[groups.length - 1];
-      const prevMatch = g ? matchOf(g.items[0].c) : null;
-      const family = familyOf(it.c);
-      const prevFamily = g ? familyOf(g.items[0].c) : null;
-      const sameRun =
-        !!g &&
-        g.date === bucket.key &&
-        g.runGame === game &&
-        (match || prevMatch ? match?.id === prevMatch?.id : family || prevFamily ? family === prevFamily : Math.abs(lastAt - it.c.modified_ms) <= RUN_GAP_MS);
-      if (!sameRun) {
-        g = { key: `${bucket.key}:${groups.length}`, date: bucket.key, recent: bucket.recent, label: bucket.label, meta: "", dayItems: [], runKey: "", runRecent: false, runGame: game, runLabel: "", runMeta: "", items: [] };
-        groups.push(g);
-        if (matchKey) knownMatches.set(matchKey, g);
-      }
-      g!.items.push(it);
-      groupOf.set(it.c.path, g!);
-      lastAt = it.c.modified_ms;
-    });
-    for (const it of placed) {
-      const home = groupOf.get(sourceOf(it.c)!.c.path);
-      if (home) { home.items.push(it); groupOf.set(it.c.path, home); }
-    }
-    const summary = (list: Items) => {
-      const names = [...new Set(list.map(({ c }) => gameName(gameOf(c))))];
-      const gamesText = names.length > 3 ? `${names.slice(0, 3).join(", ")} +${names.length - 3}` : names.join(", ");
-      const recordings = list.filter(({ c }) => isRecording(c)).length;
-      const size = formatSize(list.reduce((a, { c }) => a + c.size_bytes, 0));
-      const matches = new Set(list.map(({ c }) => matchOf(c)?.id ?? "").filter(Boolean)).size;
-      const matchesText = matches > 1 ? ` · ${matches} matches` : "";
-      return `${gamesText}${matchesText} · ${runContentsLabel(recordings, list.length - recordings)} · ${size}`;
-    };
-    const clock = (ms: number) => formatDate(ms, { hour: "numeric", minute: "2-digit" });
-    for (const g of groups) {
-      const times = g.items.map(({ c }) => c.modified_ms);
-      const first = Math.min(...times);
-      const last = Math.max(...times);
-      const oldest = g.items.find(({ c }) => c.modified_ms === first)!.c;
-      const match = matchOf(g.items[0].c);
-      // Days and sessions already say which day; coarser buckets don't.
-      const day = g.date.startsWith("d:") || g.date.startsWith("s:") ? "" : `${formatDate(first, { month: "short", day: "numeric" })}, `;
-      const span = first === last ? clock(first) : `${clock(first)} – ${clock(last)}`;
-      g.runKey = libraryRunKey(g.runGame, match?.id ?? familyOf(oldest), oldest.path);
-      // Match rows start compact, including recordings saved just now.
-      g.runRecent = false;
-      g.runLabel = `${gameName(g.runGame)} · ${match ? matchLabel(match) : `${day}${span}`}`;
-      const killsOf = (list: Items) => list.reduce((a, { c }) => a + clipKillCount(c.name, markerCounts[c.path] ?? 0), 0);
-      const full = g.items.filter(({ c }) => isRecording(c));
-      const kills = full.length ? Math.max(killsOf(full), killsOf(g.items.filter((it) => !full.includes(it)))) : killsOf(g.items);
-      const size = formatSize(g.items.reduce((a, { c }) => a + c.size_bytes, 0));
-      const edits = g.items.filter(({ c }) => isEdit(c.name)).length;
-      g.runMeta = `${runContentsLabel(full.length, g.items.length - full.length - edits, edits)}${kills ? ` · ${kills} kills` : ""} · ${size}`;
-      const player = match?.player_stats;
-      if (player?.champion && player.kills != null && player.deaths != null && player.assists != null) {
-        g.runMeta = `${runContentsLabel(full.length, g.items.length - full.length - edits, edits)} · ${player.champion} · ${player.kills}/${player.deaths}/${player.assists} · ${size}`;
-      }
-      g.items = placeEditsAfterSources(orderRunItems(g.items, isRecording));
-    }
-    for (const date of new Set(groups.map((g) => g.date))) {
-      const bucket = groups.filter((g) => g.date === date);
-      bucket[0].dayItems = bucket.flatMap((g) => g.items);
-      bucket[0].meta = summary(bucket[0].dayItems);
-      for (const g of bucket.slice(1)) g.label = "";
-    }
-    return groups;
-  })();
+
+
   // Opening a match watches it; individual source files are a secondary view.
   const isMatchGroup = (g: (typeof clipGroups)[number]) => !!g.runKey && (g.items.length > 1 || g.items.some(({ c }) => isSession(c.name) || recordingMetadata[c.path]?.is_session || recordingMetadata[c.path]?.matches.length === 1));
   const runFolded = (g: (typeof clipGroups)[number]) => isMatchGroup(g) && isFolded(`files:${g.runKey}`, false);
@@ -2206,15 +1911,15 @@ function App() {
     setAudioKeep(next);
     setAudioNotice(`${removed.length ? `${removed.map((track) => track.label).join(" and ")} left out to avoid duplicate sound. ` : ""}Export audio: ${kept.join(", ") || "none (silent video)"}.${next.size === 1 && trackRoles[[...next][0]] === "game" ? " Add voice or mic to keep reactions." : ""}`);
   };
-  const commandItems: StudioCommand[] = [
+  const commandItems: StudioCommand[] = commandsOpen ? [
     ...(commandClip && !exporting && !sharing ? [{ id: "export", group: "Actions" as const, label: sessionClip ? "Edit session before exporting" : "Export selected clip for Discord", detail: `${selected ? targetMb : libExportMb} MB`, shortcut: "Ctrl E", keywords: "share copy", run: () => { if (selected) void exportDiscord(); else if (sessionClip) selectClip(sessionClip); else void exportClipForDiscord(commandClip, libExportMb); } }] : []),
     ...(latestClip && !exporting && !sharing ? [{ id: "latest", group: "Actions" as const, label: "Export latest clip for Discord", detail: `${settings.discord_target_mb} MB · ${momentTitle(latestClip.name, markerCounts[latestClip.path] ?? 0)}`, shortcut: "Ctrl Shift E", run: () => void exportClipForDiscord(latestClip, settings.discord_target_mb) }] : []),
     { id: "settings", group: "Actions", label: "Open settings", shortcut: "Ctrl ,", run: () => { setSelected(null); setShowSettings(true); } },
     { id: "export-settings", group: "Actions", label: "Settings › Export: Discord upload limit", keywords: "size free nitro", detail: `${settings.discord_target_mb} MB`, run: () => { setSelected(null); setShowSettings(true); requestAnimationFrame(() => document.querySelector<HTMLAnchorElement>('.settings-sections a[href="#settings-export"]')?.click()); } },
     ...libraryViews.map(v => ({ id: `view-${v.key}`, group: "Views" as const, label: v.label, detail: `${v.count} clips`, run: () => openLibraryView(v.key) })),
     ...games.map(g => ({ id: `game-${g}`, group: "Games" as const, label: gameName(g), run: () => { setSearch(""); openLibraryView(g); } })),
-    ...[...clips].sort((a,b) => b.modified_ms - a.modified_ms).map(c => ({ id: c.path, group: "Clips" as const, label: momentTitle(c.name, markerCounts[c.path] ?? 0), keywords: `${c.name} ${gameName(gameOf(c))}`, detail: `${gameName(gameOf(c))} · ${new Date(c.modified_ms).toLocaleString()}`, run: () => openClip(c) })),
-  ];
+    ...[...clips].sort((a,b) => b.modified_ms - a.modified_ms).map(c => ({ id: c.path, group: "Clips" as const, label: momentTitle(c.name, markerCounts[c.path] ?? 0), keywords: `${c.name} ${gameName(gameOf(c))} ${recordingMatchLabel(recordingMetadata[c.path]) ?? ""} ${roundLabel(recordingMetadata[c.path]) ?? ""}`, detail: `${gameName(gameOf(c))} · ${formatDate(c.modified_ms,{year:'numeric',month:'numeric',day:'numeric',hour:'numeric',minute:'2-digit',second:'2-digit'})}`, run: () => openClip(c) })),
+  ] : [];
   const inspector = (() => {
     if (!inspected) {
       return (
@@ -2399,7 +2104,8 @@ function App() {
           <img src={appIcon} alt="" draggable={false} />
           <span className="titlebar-title" data-tauri-drag-region>ClipForge</span>
         </span>
-        <button className="st-search titlebar-search st-command-trigger" onClick={() => setCommandsOpen(true)} aria-label="Search clips or run a command" aria-haspopup="dialog"><MagnifyingGlass size={14} /><span>Search clips or run a command</span><kbd>Ctrl K</kbd></button>
+          <button className="st-ghost export-queue-toggle" onClick={()=>exports.setOpen(!exports.open)}>Exports {exports.jobs.filter(j=>['queued','running','cancelling'].includes(j.status)).length||''}</button>
+        <button className="st-search titlebar-search st-command-trigger" data-tauri-drag-region="false" onClick={() => { setCtxMenu(null); setCommandsOpen(true); }} aria-label="Search clips or run a command" aria-haspopup="dialog" aria-expanded={commandsOpen}><MagnifyingGlass size={14} /><span>Search clips or run a command</span><kbd>Ctrl K</kbd></button>
         <span className={`st-title-status ${sup?.game_elevated || sup?.engine_error ? "warn" : status.replay_buffer_active && !bufferPaused ? "recording" : "idle"}`} role="status">
           <span />
           {sup?.game_elevated ? `Can’t capture ${runningGameName ?? "this game"}` : sup?.engine_downloading ? "Setting up capture" : sup?.engine_error ? "Capture needs attention" : bufferPaused ? "Capture paused" : status.replay_buffer_active ? `Live${runningGameName ? ` · ${runningGameName}` : ""}` : "Waiting for a game"}
@@ -2716,9 +2422,10 @@ function App() {
             </span>
           </div>
         )}
-        {showSettings ? null : sessionClip ? <Suspense fallback={<p className="st-session-note" role="status">Opening full session…</p>}><SessionView key={sessionClip.path} clip={sessionClip} game={gameName(gameOf(sessionClip))} metadata={recordingMetadata[sessionClip.path]} clips={clips} thumbnails={thumbs} allMetadata={recordingMetadata} markerCounts={markerCounts} durationHint={thumbs[sessionClip.path]?.duration ?? 0} starred={(path) => favorites.includes(path)} onStar={(clip) => void toggleFavorite(clip)} onBack={() => setSessionClip(null)} onEdit={(clip, range) => selectClip(clip, range)} /></Suspense> : matchView && matchRuns && !selected ? (
+        {exports.open&&<ExportQueuePanel queue={exports.queue} jobs={exports.jobs} destination={exports.destination||settings.clips_dir} onDestination={exports.chooseDestination} onClose={()=>exports.setOpen(false)}/>}
+        {showSettings ? null : sessionClip ? <Suspense fallback={<p className="st-session-note" role="status">Opening full session…</p>}><SessionView onMontage={queueHighlights} key={sessionClip.path} clip={sessionClip} game={gameName(gameOf(sessionClip))} metadata={recordingMetadata[sessionClip.path]} clips={clips} thumbnails={thumbs} allMetadata={recordingMetadata} markerCounts={markerCounts} durationHint={thumbs[sessionClip.path]?.duration ?? 0} starred={(path) => favorites.includes(path)} onStar={(clip) => void toggleFavorite(clip)} onBack={() => setSessionClip(null)} onEdit={(clip, range) => selectClip(clip, range)} /></Suspense> : matchView && matchRuns && !selected ? (
           <Suspense fallback={<p className="st-session-note" role="status">Opening match…</p>}>
-            <MatchView
+            <MatchView onMontage={queueHighlights}
               key={matchView.runKey}
               runs={matchRuns.runs}
               initialRun={matchRuns.initial}
@@ -2855,9 +2562,10 @@ function App() {
                       <th scope="col" className="c-len num">Length</th>
                       <th scope="col" className="c-size num">Size</th>
                       <th scope="col" className="c-saved num">Saved</th>
+                      <th scope="col" className="c-actions"><span className="sr-only">Clip actions</span></th>
                     </tr>
                   </thead>
-                  <tbody>
+                  <VirtualTableBody columns={compactLibrary ? 5 : 8} focusPath={focusIdx>=0?visibleClips[focusIdx]?.path:undefined}>
                     {clipGroups.map((g, gi) => {
                       const folded = !!g.date && isFolded(g.date, g.recent);
                       return (
@@ -2866,7 +2574,7 @@ function App() {
                       <Fragment key={`${g.key}#${gi}`}>
                         {g.label && (
                           <tr className={`st-group st-group-day ${folded ? "folded" : ""}`}>
-                            <td colSpan={compactLibrary ? 4 : 7}>
+                            <td colSpan={compactLibrary ? 5 : 8}>
                               <div className="st-group-inner">
                                 <button
                                   type="button"
@@ -2890,7 +2598,7 @@ function App() {
                         )}
                         {!folded && isMatchGroup(g) && (
                           <tr className={`st-group st-group-run ${runFolded(g) ? "folded" : ""}`}>
-                            <td colSpan={compactLibrary ? 4 : 7}>
+                            <td colSpan={compactLibrary ? 5 : 8}>
                               <div className="st-group-inner">
                                 <button
                                   type="button"
@@ -2918,7 +2626,7 @@ function App() {
                             </td>
                           </tr>
                         )}
-                        {!folded && !runFolded(g) && g.items.map(({ c, i }) => {
+                        {!folded && !runFolded(g) && g.items.map(({ c, i }) => (<LazyTableRow key={c.path} data-clip-path={c.path} render={() => {
                           const markers = markerCounts[c.path] ?? 0;
                           const title = momentTitle(c.name, markers);
                           const kills = clipKillCount(c.name, markers);
@@ -2932,7 +2640,7 @@ function App() {
                               // Roving tabindex: Tab lands on one row, arrows walk
                               // the table (library shortcuts), Enter opens it.
                               tabIndex={i === Math.max(0, focusIdx) ? 0 : -1}
-                              aria-label={`${title}, ${new Date(c.modified_ms).toLocaleString()}. Enter to open; Shift+F10 for actions.`}
+                              aria-label={`${title}, ${formatDate(c.modified_ms,{year:'numeric',month:'numeric',day:'numeric',hour:'numeric',minute:'2-digit',second:'2-digit'})}. Enter to open; Shift+F10 for actions.`}
                               onKeyDown={(e) => {
                                 if (e.target !== e.currentTarget) return;
                                 if (e.key === "F10" && e.shiftKey) {
@@ -3081,6 +2789,13 @@ function App() {
                                     <button className="st-icon-btn" title="Copy file to share in Discord" aria-label={`Copy ${title} to share`} onClick={() => void copyClip(c)}>
                                       <Copy size={14} />
                                     </button>
+                                  </div>
+                              </td>
+                              <td className="c-actions" onClick={e => e.stopPropagation()} onDoubleClick={e => e.stopPropagation()}>
+                                <div className="st-clip-actions">
+                                    <button className="st-icon-btn danger" title="Move to Recycle Bin" aria-label={`Delete ${title}`} disabled={deleting || restoring} onClick={() => void deleteClip(c)}>
+                                      <Trash size={15} />
+                                    </button>
                                     <button
                                       className="st-icon-btn"
                                       title="More actions"
@@ -3096,11 +2811,11 @@ function App() {
                               </td>
                             </tr>
                           );
-                        })}
+                        }} />))}
                       </Fragment>
                       );
                     })}
-                  </tbody>
+                  </VirtualTableBody>
                 </table>
               </div>
               {inspected && !foldedPaths.has(inspected.path) && inspector}
@@ -3188,6 +2903,7 @@ function App() {
                     <Play size={15} weight="fill" />
                     Preview
                   </button>
+                  <button className="btn-ghost" onClick={()=>{void (async()=>{for(const path of montageSel){const c=clips.find(c=>c.path===path);if(c)await exportClipForDiscord(c,libExportMb);}})();}}>Queue {montageSel.size} exports</button>
                   {montageSel.size >= 2 && (
                     <button
                       className="btn-discord"
@@ -3382,7 +3098,7 @@ function App() {
                     </button>
                   ))}
                 </div>
-                <span className="field-hint">Sized to fit your limit. Exported and copied, ready to paste.</span>
+                <span className="field-hint">Sized to fit your limit. Exported to your chosen folder. Copy it from Exports when ready.</span>
                 {trimEnd > trimStart && <dl className="st-export-output">
                   <div><dt>Selection</dt><dd>{clipTime(trimStart)} → {clipTime(trimEnd)}</dd></div>
                   <div><dt>Duration</dt><dd>{(trimEnd - trimStart).toFixed(1)} s</dd></div>
@@ -3403,7 +3119,7 @@ function App() {
                   <DiscordLogo size={17} weight="fill" />
                   {exporting
                     ? `exporting… ${exportPct != null && exportLabel === "export" ? Math.round(exportPct) + "%" : ""}`
-                    : "Export and copy"}
+                    : "Queue export"}
                 </button>
               </section>
               <details className="more-share"><summary>More ways to share</summary>

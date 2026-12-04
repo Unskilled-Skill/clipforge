@@ -157,6 +157,7 @@ pub async fn run(app: AppHandle) {
         if let Ok(mut last) = LAST_STATE.lock() {
             *last = Some(state.clone());
         }
+        crate::capture_history::observe(&app,&last_state,&state);
         if state != last_state {
             let _ = app.emit("supervisor-state", state.clone());
             last_state = state;
@@ -439,15 +440,18 @@ async fn tick(
             match action {
                 PictureAction::None => {}
                 PictureAction::Rehook => {
+                    crate::capture_history::record(app,"picture-recovery",Some(game),&format!("Picture stayed {what}; reattaching capture"));
                     crate::logs::line(&format!("{game}: captured picture {what}; re-attaching capture"));
                     let _ = crate::obs::blocking(|| Ok(ENGINE.reset_target())).await;
                 }
                 PictureAction::WindowCapture => {
                     crate::picture::reset();
+                    crate::capture_history::record(app,"capture-fallback",Some(game),"Black picture persisted; switching to window capture");
                     crate::obs::fall_back_to_window_capture(app, game, "Its captured picture stayed black.");
                 }
                 PictureAction::Warn => {
                     crate::picture::reset();
+                    crate::capture_history::record(app,"picture-error",Some(game),&format!("Picture is still {what} after recovery"));
                     crate::logs::line(&format!("{game}: captured picture still {what} after re-attaching"));
                     use tauri_plugin_notification::NotificationExt;
                     let _ = app

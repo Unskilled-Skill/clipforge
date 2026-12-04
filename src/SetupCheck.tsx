@@ -1,3 +1,4 @@
+import {CAPTURE_SCENARIOS} from './capture-scenarios';
 import { useState } from "react";
 import { invoke, isTauri } from "./tauri-shim";
 import { captureSetupSample } from "./setup-check";
@@ -8,6 +9,7 @@ export function SetupCheck({ supervisor, onSample, onClose }: {
   onSample: (path: string) => void;
   onClose: () => void;
 }) {
+  const [scenario,setScenario]=useState<string>('baseline');
   const [stage, setStage] = useState<"ready" | "saving" | "review" | "done">("ready");
   const [error, setError] = useState<string | null>(null);
   const [picture, setPicture] = useState(false);
@@ -39,6 +41,7 @@ export function SetupCheck({ supervisor, onSample, onClose }: {
       <strong>Test my setup</strong>
       <button className="btn-ghost" disabled={stage === "saving"} onClick={onClose}>Dismiss</button>
     </div>
+    <label className="capture-scenario">Check scenario<select value={scenario} disabled={stage!=="ready"} onChange={e=>setScenario(e.target.value)}>{CAPTURE_SCENARIOS.map(s=><option key={s.id} value={s.id}>{s.label}</option>)}</select></label><p>{CAPTURE_SCENARIOS.find(s=>s.id===scenario)?.instruction}</p>
     <p role="status">{stage === "done"
       ? "You confirmed that this sample looks and sounds right. Run this check again after changing capture or audio settings."
       : stage === "saving"
@@ -57,7 +60,7 @@ export function SetupCheck({ supervisor, onSample, onClose }: {
         <label><input type="checkbox" checked={audio} onChange={(e) => setAudio(e.target.checked)} /> Expected audio is audible</label>
       </div>
       <div className="setup-check-options">
-        <button className="setup-btn" disabled={!picture || !audio} onClick={() => setStage("done")}>Confirm setup</button>
+        <button className="setup-btn" disabled={!picture || !audio} onClick={async () => { try { await invoke("record_capture_check",{scenario:CAPTURE_SCENARIOS.find(s=>s.id===scenario)!.label,input:sample,picture,audio});setStage("done"); } catch(e){setError(String(e));} }}>Confirm setup</button>
         <button className="btn-ghost" onClick={() => sample && onSample(sample)}>Open sample</button>
         <button className="btn-ghost" onClick={() => { setStage("ready"); setError("Check Health and your game capture/audio settings, then record another sample."); }}>Something is wrong</button>
       </div>

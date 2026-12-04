@@ -1,12 +1,13 @@
 import { useEffect, useMemo, useState } from "react";
-import { MatchView, type MatchRun } from "./MatchView";
+import { MatchView, type MatchRun, type MatchClip } from "./MatchView";
 import { convertFileSrc, invoke } from "./tauri-shim";
 import { sessionPlaybackClips } from "./session-playback";
 import { recordingMatchLabel } from "./match-presentation";
 import type { ClipInfo, RecordingMetadata, ThumbInfo } from "./types";
 
 /** Recent sessions use the same player and highlight browser as match rows. */
-export function SessionView({ clip, game, metadata, clips, thumbnails, allMetadata, markerCounts, durationHint, starred, onStar, onBack, onEdit }: {
+export function SessionView({ clip, game, metadata, clips, thumbnails, allMetadata, markerCounts, durationHint, starred, onStar, onBack, onEdit, onMontage }: {
+  onMontage?:(clips:MatchClip[])=>void;
   clip: ClipInfo; game: string; metadata?: RecordingMetadata;
   clips: ClipInfo[]; thumbnails: Record<string, ThumbInfo>; allMetadata: Record<string, RecordingMetadata>; markerCounts: Record<string, number>;
   durationHint: number; starred: (path: string) => boolean;
@@ -40,7 +41,7 @@ export function SessionView({ clip, game, metadata, clips, thumbnails, allMetada
   </section>;
   return <>
     {error && <p className="st-session-note" role="alert">Could not load kill markers. <button className="st-ghost" onClick={() => setRetry((value) => value + 1)}>Retry</button></p>}
-    <MatchView runs={runs} initialRun={0} game={game}
+    <MatchView onMontage={onMontage} runs={runs} initialRun={0} game={game}
       starred={starred}
       onStar={onStar} onBack={onBack} onEdit={onEdit} />
   </>;

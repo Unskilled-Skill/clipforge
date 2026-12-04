@@ -70,8 +70,12 @@ fn run_ffmpeg_with_progress(
     })
 }
 
-fn run_command_with_progress(mut cmd: Command, total_secs: f64, mut progress: impl FnMut(f64)) -> Result<(), String> {
+fn run_command_with_progress(cmd: Command, total_secs: f64, progress: impl FnMut(f64)) -> Result<(), String> {
+    run_command_with_control(cmd,total_secs,progress,None)
+}
+fn run_command_with_control(mut cmd: Command, total_secs: f64, mut progress: impl FnMut(f64), job: Option<crate::export_jobs::Control>) -> Result<(),String> {
     use std::io::BufRead;
+    if let Some(job)=&job { job.check()?; }
     cmd.stdout(std::process::Stdio::piped());
     cmd.stderr(std::process::Stdio::piped());
     let mut child = cmd.spawn().map_err(|e| e.to_string())?;
@@ -82,7 +86,17 @@ fn run_command_with_progress(mut cmd: Command, total_secs: f64, mut progress: im
         if let Some(mut pipe) = stderr { let _ = pipe.read_to_end(&mut bytes); }
         bytes
     });
-    if let Some(stdout) = child.stdout.take() {
+    let stdout=child.stdout.take();
+    let child=std::sync::Arc::new(std::sync::Mutex::new(child));
+    let done=std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let monitor=job.clone().map(|job| {
+        let child=child.clone(); let done=done.clone();
+        std::thread::spawn(move || { while !done.load(std::sync::atomic::Ordering::Relaxed) {
+            if job.check().is_err() { let _=child.lock().unwrap().kill(); break; }
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        } })
+    });
+    if let Some(stdout) = stdout {
         for line in std::io::BufReader::new(stdout).lines().map_while(Result::ok) {
             // ffmpeg quirk: out_time_ms is microseconds too (same as out_time_us).
             let us = line
@@ -96,8 +110,12 @@ fn run_command_with_progress(mut cmd: Command, total_secs: f64, mut progress: im
             }
         }
     }
-    let status = child.wait().map_err(|e| e.to_string())?;
+    let status=loop { match child.lock().unwrap().try_wait() { Ok(Some(status))=>break Ok(status),Ok(None)=>{},Err(e)=>break Err(e) } std::thread::sleep(std::time::Duration::from_millis(50)); };
+    done.store(true,std::sync::atomic::Ordering::Relaxed);
+    if let Some(monitor)=monitor { let _=monitor.join(); }
+    let status=status.map_err(|e|e.to_string())?;
     let stderr = errors.join().map_err(|_| "ffmpeg error reader failed")?;
+    if let Some(job)=&job { job.check()?; }
     if !status.success() {
         return Err(String::from_utf8_lossy(&stderr).to_string());
     }
@@ -119,6 +137,33 @@ pub(crate) fn reserve_output(path: PathBuf) -> Result<PathBuf, String> {
 }
 
 pub const DEFAULT_CLIPS_DIR: &str = "D:/RECORDINGS/Clips";
+
+/// Windows system processes that are never games. dwm.exe (the desktop
+/// compositor) owns a monitor-sized window, so the fullscreen heuristic
+/// once auto-learned it and every desktop focus started a "Dwm Session".
+/// Blocking them here also strips them from saved game lists on load.
+const SYSTEM_PROCESSES: &[&str] = &[
+    "dwm.exe",
+    "explorer.exe",
+    "csrss.exe",
+    "winlogon.exe",
+    "logonui.exe",
+    "lockapp.exe",
+    "consent.exe",
+    "taskmgr.exe",
+    "sihost.exe",
+    "ctfmon.exe",
+    "fontdrvhost.exe",
+    "rundll32.exe",
+    "svchost.exe",
+    "conhost.exe",
+    "applicationframehost.exe",
+    "shellexperiencehost.exe",
+    "startmenuexperiencehost.exe",
+    "searchhost.exe",
+    "textinputhost.exe",
+    "systemsettings.exe",
+];
 
 fn default_game_exes() -> Vec<String> {
     [
@@ -477,6 +522,7 @@ impl Settings {
     pub fn capture_blocked(&self, exe: &str) -> bool {
         let exe = exe.trim().to_lowercase();
         matches!(exe.as_str(), "discord.exe" | "discordptb.exe" | "discordcanary.exe")
+            || SYSTEM_PROCESSES.contains(&exe.as_str())
             || self.game_blacklist.iter().any(|g| g.trim().eq_ignore_ascii_case(&exe))
     }
 
@@ -638,6 +684,12 @@ mod blacklist_tests {
         let loaded: Settings = serde_json::from_str(&serde_json::to_string(&settings).unwrap()).unwrap();
         assert_eq!(loaded.game_exes, vec!["cs2.exe"]);
         assert_eq!(loaded.game_blacklist, vec!["spotify.exe"]);
+
+        let mut settings = Settings::default();
+        settings.game_exes = vec!["DWM.exe".into(), "hunger-win64-shipping.exe".into()];
+        settings.normalize_capture_apps();
+        assert_eq!(settings.game_exes, vec!["hunger-win64-shipping.exe"]);
+        assert!(settings.capture_blocked(" Explorer.EXE "));
         assert!(loaded.capture_blocked("SPOTIFY.EXE"));
         assert!(loaded.capture_blocked("DiscordCanary.exe"));
         assert!(!loaded.capture_blocked("cs2.exe"));
@@ -1723,6 +1775,23 @@ fn drop_overlapping_tracks(keep: &mut Vec<(u32, f32)>, roles: &[String]) {
     }
 }
 
+fn selection_audio_tracks(audio_tracks:Option<Vec<(u32,f32)>>,count:u32,roles:&[String])->Vec<(u32,f32)>{
+    let default_audio = audio_tracks.is_none();
+    let mut keep: Vec<(u32, f32)> = audio_tracks
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|(t, _)| *t < count)
+        .map(|(t, g)| (t, g.clamp(0.0, 4.0)))
+        .collect();
+    keep.sort_by_key(|(t, _)| *t);
+    keep.dedup_by_key(|(t, _)| *t);
+    drop_overlapping_tracks(&mut keep, roles);
+    if default_audio && keep.is_empty() && count > 0 {
+        keep.push((0, 1.0));
+    }
+    keep
+}
+
 #[tauri::command]
 pub async fn export_discord(
     app: AppHandle,
@@ -1757,6 +1826,11 @@ pub async fn encode_selection(
     output: PathBuf,
     label: &'static str,
 ) -> Result<String, String> {
+    encode_selection_job(app,input,start,end,audio_tracks,target_mb,max_video_kbps,output,label,None).await
+}
+#[allow(clippy::too_many_arguments)]
+pub async fn encode_selection_job(app:&AppHandle,input:&str,start:f64,end:f64,audio_tracks:Option<Vec<(u32,f32)>>,target_mb:f64,max_video_kbps:Option<f64>,output:PathBuf,label:&'static str,job:Option<crate::export_jobs::Control>) -> Result<String,String> {
+    if let Some(job)=&job { job.check()?; }
     let input = input.to_string();
     let ffmpeg = find_ffmpeg().ok_or("ffmpeg not found")?;
     let full = clip_duration(&ffmpeg, &input)?;
@@ -1790,18 +1864,7 @@ pub async fn encode_selection(
     // Tracks the user wants kept, each with its export gain (OBS layout:
     // 0=mix, 1=game, 2=vc, 3=desktop, 4=mic). Clamp to what the file actually
     // has — old clips are single-track — dedupe, fall back to the full mix.
-    let mut keep: Vec<(u32, f32)> = audio_tracks
-        .unwrap_or_default()
-        .into_iter()
-        .filter(|(t, _)| *t < count)
-        .map(|(t, g)| (t, g.clamp(0.0, 4.0)))
-        .collect();
-    keep.sort_by_key(|(t, _)| *t);
-    keep.dedup_by_key(|(t, _)| *t);
-    drop_overlapping_tracks(&mut keep, &roles);
-    if keep.is_empty() && count > 0 {
-        keep.push((0, 1.0));
-    }
+    let keep=selection_audio_tracks(audio_tracks,count,&roles);
 
     // One filter graph does both the video scale and the audio: each kept
     // track gets its gain applied, then multiple get summed with amix
@@ -1837,7 +1900,9 @@ pub async fn encode_selection(
                 .args(["-maxrate", &format!("{:.0}k", video_kbps * 1.2), "-bufsize", &format!("{:.0}k", video_kbps * 2.0)])
                 .args(["-movflags", "+faststart"])
                 .arg(&output);
-            run_ffmpeg_with_progress(&app, cmd, duration, label)?;
+            if let Some(job)=&job {
+                run_command_with_control(cmd,duration,|pct|job.progress(&app,pct),Some(job.clone()))?;
+            } else { run_ffmpeg_with_progress(&app, cmd, duration, label)?; }
             std::fs::metadata(&output).map(|m| m.len()).map_err(|e| e.to_string())
         }
     };
@@ -2050,6 +2115,10 @@ pub struct MontageSeg {
 /// selected cut is decoded at all.
 #[tauri::command]
 pub async fn export_montage(app: AppHandle, inputs: Vec<MontageSeg>) -> Result<String, String> {
+    export_montage_job(app,inputs,None,None).await
+}
+pub async fn export_montage_job(app:AppHandle,inputs:Vec<MontageSeg>,destination:Option<String>,job:Option<crate::export_jobs::Control>) -> Result<String,String> {
+    if let Some(job)=&job { job.check()?; }
     if inputs.len() < 2 {
         return Err("select at least 2 clips".into());
     }
@@ -2060,7 +2129,6 @@ pub async fn export_montage(app: AppHandle, inputs: Vec<MontageSeg>) -> Result<S
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_secs())
         .unwrap_or(0);
-    let output = reserve_output(PathBuf::from(&settings.clips_dir).join(format!("Montage_{stamp}.mp4")))?;
 
     // Total output length for the progress percentage.
     let total_secs: f64 = inputs
@@ -2078,6 +2146,7 @@ pub async fn export_montage(app: AppHandle, inputs: Vec<MontageSeg>) -> Result<S
     let mut cmd = ffmpeg_cmd(&ffmpeg);
     cmd.args(["-hide_banner", "-y", "-nostats", "-progress", "pipe:1"]);
     for seg in &inputs {
+        if let Some(job)=&job {job.check()?;}
         if seg.end > seg.start {
             cmd.args([
                 "-ss",
@@ -2090,6 +2159,7 @@ pub async fn export_montage(app: AppHandle, inputs: Vec<MontageSeg>) -> Result<S
     }
     let mut filter = String::new();
     for (i, seg) in inputs.iter().enumerate() {
+        if let Some(job)=&job {job.check()?;}
         filter.push_str(&format!(
             "[{i}:v]scale=1920:1080:force_original_aspect_ratio=decrease,\
              pad=1920:1080:(ow-iw)/2:(oh-ih)/2,fps=60,setsar=1[v{i}];\
@@ -2124,6 +2194,7 @@ pub async fn export_montage(app: AppHandle, inputs: Vec<MontageSeg>) -> Result<S
         &encoder,
     ]);
     cmd.args(quality_args);
+    let output = reserve_output(PathBuf::from(destination.as_deref().unwrap_or(&settings.clips_dir)).join(format!("Montage_{stamp}.mp4")))?;
     cmd.args([
         "-pix_fmt",
         "yuv420p",
@@ -2137,11 +2208,13 @@ pub async fn export_montage(app: AppHandle, inputs: Vec<MontageSeg>) -> Result<S
     .arg(&output);
 
     let app2 = app.clone();
-    tauri::async_runtime::spawn_blocking(move || {
-        run_ffmpeg_with_progress(&app2, cmd, total_secs, "montage")
+    let result=tauri::async_runtime::spawn_blocking(move || {
+        if let Some(job)=&job { run_command_with_control(cmd,total_secs,|pct|job.progress(&app2,pct),Some(job.clone())) }
+        else { run_ffmpeg_with_progress(&app2, cmd, total_secs, "montage") }
     })
     .await
-    .map_err(|e| e.to_string())??;
+    .map_err(|e| e.to_string()).and_then(|r|r);
+    if let Err(e)=result { let _=std::fs::remove_file(&output); return Err(e); }
     Ok(output.to_string_lossy().replace('\\', "/"))
 }
 
@@ -2525,6 +2598,24 @@ mod audit_regressions {
         });
         let (result,seen) = rx.recv_timeout(std::time::Duration::from_secs(20)).expect("child output deadlocked");
         result.unwrap(); assert_eq!(seen,vec![50.0]);
+    }
+
+    #[test]
+    fn cancellation_stops_a_child_that_never_writes_progress(){
+        use std::sync::{Arc,atomic::{AtomicBool,Ordering}};
+        let cancelled=Arc::new(AtomicBool::new(false));let flag=cancelled.clone();
+        let trigger=std::thread::spawn(move||{std::thread::sleep(std::time::Duration::from_millis(300));flag.store(true,Ordering::Relaxed);});
+        let mut cmd=hidden_cmd("powershell.exe");cmd.args(["-NoProfile","-NonInteractive","-Command","Start-Sleep -Seconds 30"]);
+        let now=std::time::Instant::now();let result=run_command_with_control(cmd,30.0,|_|{},Some(crate::export_jobs::Control{id:"test-cancel".into(),cancelled}));
+        trigger.join().unwrap();assert_eq!(result.unwrap_err(),"Export cancelled");assert!(now.elapsed()<std::time::Duration::from_secs(5));
+    }
+
+    #[test]
+    fn explicit_silence_never_falls_back_to_the_mixed_track(){
+        let roles=vec!["mix".into(),"game".into(),"mic".into()];
+        assert!(selection_audio_tracks(Some(vec![]),3,&roles).is_empty());
+        assert_eq!(selection_audio_tracks(None,3,&roles),vec![(0,1.0)]);
+        assert_eq!(selection_audio_tracks(Some(vec![(0,1.0),(1,0.5),(1,0.5)]),3,&roles),vec![(1,0.5)]);
     }
 
 }

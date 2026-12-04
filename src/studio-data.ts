@@ -37,7 +37,7 @@ export function sessionMoments(markers: number[], duration: number): SessionMome
   return groups.map(times => ({ times, start: Math.max(0, times[0] - 10), end: Math.min(duration, times[times.length - 1] + 3) }));
 }
 
-export function filterCommands<T extends { label: string; keywords?: string }>(items: T[], query: string): T[] {
+export function filterCommands<T extends { label: string; keywords?: string; detail?: string }>(items: T[], query: string): T[] {
   const words = query.toLocaleLowerCase().trim().split(/\s+/).filter(Boolean);
-  return items.filter(item => words.every(word => `${item.label} ${item.keywords ?? ""}`.toLocaleLowerCase().includes(word)));
+  return items.filter(item => words.every(word => `${item.label} ${item.keywords ?? ""} ${item.detail ?? ""}`.toLocaleLowerCase().includes(word)));
 }

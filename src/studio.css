@@ -276,6 +276,9 @@
 .st-table .c-len { width: 70px; }
 .st-table .c-size { width: 84px; }
 .st-table .c-saved { width: 96px; padding-right: 16px; }
+.st-table .c-actions { width: 76px; }
+.st-clip-actions { display: flex; align-items: center; justify-content: flex-end; gap: 4px; }
+.st-clip-actions .danger:hover:not(:disabled) { color: #f0a3a9; }
 
 .st-group td {
   height: 34px;
@@ -742,12 +745,14 @@
 .titlebar-brand img { width: 18px; height: 18px; pointer-events: none; }
 .titlebar-title { color: var(--st-text); font-size: 12px; letter-spacing: 0; }
 .titlebar-search {
-  position: absolute;
-  left: 50%;
-  transform: translateX(-50%);
+  flex: 1 1 240px;
+  min-width: 160px;
+  max-width: 440px;
+  margin-inline: auto;
   width: min(32vw, 440px);
   height: 28px;
   background: var(--st-raised);
+  -webkit-app-region: no-drag;
 }
 .titlebar-search input::placeholder { color: var(--st-muted); opacity: 1; }
 .st-title-status {

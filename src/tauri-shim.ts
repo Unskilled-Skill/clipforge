@@ -61,11 +61,12 @@ const games = ["Valorant", "Rainbowsix", "Marathon", "Cs2", "Apex"];
 // Browser-only fixtures for checking the first-run and capture-problem boards,
 // and ?preview=big: a 600-clip library for checking render speed.
 const mockPreview = new URLSearchParams(location.search).get("preview");
-const mockClips = Array.from({ length: mockPreview === "empty" ? 0 : mockPreview === "big" ? 600 : 14 }, (_, i) => ({
+const mockSession=(i:number)=>i===12||i===13||(i>=50&&i%50===49);
+const mockClips = Array.from({ length: mockPreview === "empty" ? 0 : mockPreview === "huge" ? 10000 : mockPreview === "big" ? 600 : 14 }, (_, i) => ({
   path: `D:/RECORDINGS/Clips/mock-${i}.mp4`,
-  name: `${i === 12 ? "Valorant" : games[i % games.length]} ${i >= 12 ? "Session " : ""}2026-07-0${(i % 7) + 1} 2${i % 10}-1${i % 6}-0${i % 9}.mp4`,
+  name: `${i === 12 ? "Valorant" : games[i % games.length]} ${mockSession(i) ? "Session " : ""}2026-07-0${(i % 7) + 1} 2${i % 10}-1${i % 6}-0${i % 9}.mp4`,
   modified_ms: Date.now() - i * 3600_000 * 5,
-  size_bytes: 120_000_000 + i * 37_000_000,
+  size_bytes: 120_000_000 + (i%20) * 37_000_000,
 }));
 // A burst from one sitting (minutes apart), so the library shows a game run.
 if (mockPreview !== "empty") {
@@ -95,7 +96,7 @@ if (mockPreview !== "empty") {
 }
 
 const mockThumbs = Object.fromEntries(
-  mockClips.map((c, i) => [c.path, { thumb: `mock://thumb-${i}`, duration: 34 + i * 11 }])
+  mockClips.map((c, i) => [c.path, { thumb: `mock://thumb-${i}`, duration: 34 + (i%16) * 11 }])
 );
 if (mockThumbs["D:/RECORDINGS/Clips/mock-run-session.mp4"]) mockThumbs["D:/RECORDINGS/Clips/mock-run-session.mp4"].duration = 25 * 60;
 for (const m of [0, 1]) if (mockThumbs[`D:/RECORDINGS/Clips/mock-lol-${m}-session.mp4`]) mockThumbs[`D:/RECORDINGS/Clips/mock-lol-${m}-session.mp4`].duration = 18 * 60;
@@ -136,6 +137,10 @@ function mockRecordingMetadata(input: string): RecordingMetadata | null {
 
 async function mockInvoke(cmd: string, _args?: Record<string, unknown>): Promise<unknown> {
   switch (cmd) {
+    case 'render_export_job': return 'D:/RECORDINGS/Clips/preview-export.mp4';
+    case 'cancel_export_job': return null;
+    case 'capture_history': return [];
+    case 'record_capture_check': return null;
     case "list_recording_metadata":
       return Object.fromEntries(((_args?.inputs??[]) as string[]).map(input=>[input,mockRecordingMetadata(input)]).filter(([,data])=>data));
     case "load_recording_metadata":

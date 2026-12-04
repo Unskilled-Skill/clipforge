@@ -49,3 +49,9 @@ test('command queries match every word across action labels and clip metadata', 
   assert.deepEqual(filterCommands(commands, 'valorant discord'), []);
   assert.equal(filterCommands(commands, '').length, 2);
 });
+
+test('command search includes the visible game and recording date', () => {
+  const clips = [{ label: 'Saved clip', detail: 'Valorant · 11/2/2026, 10:30 AM' }];
+  assert.deepEqual(filterCommands(clips, 'valorant 11/2/2026'), clips);
+  assert.deepEqual(filterCommands(clips, '11/3/2026'), []);
+});

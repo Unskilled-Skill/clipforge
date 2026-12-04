@@ -794,6 +794,13 @@ impl Engine {
     }
 
     /// Video encoder ids this machine's OBS runtime registered.
+    #[cfg(test)]
+    pub(crate) fn regression_pattern(&self,width:u32,height:u32)->Result<(),String>{
+        let mut guard=self.inner.lock().unwrap();let inner=guard.as_mut().ok_or("engine is down")?;
+        let item=add_item(&mut inner.scene,"color_source_v3",&format!("Regression-{width}-{height}"),serde_json::json!({"width":width,"height":height,"color":if width.is_multiple_of(2) {0xff00ff00u32} else {0xff0000ffu32}}))?;
+        fit_capture(&item,inner.video)?;item.set_visible(true).map_err(err)
+    }
+
     pub fn video_encoders(&self) -> Vec<String> {
         let Ok(guard) = self.inner.lock() else { return Vec::new() };
         let Some(inner) = guard.as_ref() else { return Vec::new() };
