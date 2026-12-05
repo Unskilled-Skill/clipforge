@@ -112,6 +112,7 @@ pub async fn render_export_job(app: AppHandle, request: Request) -> Result<Strin
     let output = crate::clips::reserve_output(
         PathBuf::from(&request.output_dir).join(format!("{stem}_discord.mp4")),
     )?;
+    let processing = crate::processing::begin(&output, "Exporting");
     let result = crate::clips::encode_selection_job(
         &app,
         &input,
@@ -125,6 +126,7 @@ pub async fn render_export_job(app: AppHandle, request: Request) -> Result<Strin
         Some(control),
     )
     .await;
+    drop(processing);
     if result.is_err() {
         let _ = std::fs::remove_file(&output);
     }

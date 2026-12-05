@@ -5,8 +5,8 @@ import {curateClip,readDecisions,highlightKey,type Decision} from './highlight-c
 
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { formatDate } from "./format-date";
-import { ArrowLeft, CaretLeft, CaretRight, Crosshair, FilmStrip, Pause, Play, Scissors, SkipBack, SkipForward, Star } from "@phosphor-icons/react";
-import { convertFileSrc, invoke } from "./tauri-shim";
+import { ArrowLeft, CaretLeft, CaretRight, Crosshair, FilmStrip, Pause, Play, Scissors, SkipBack, SkipForward, SpeakerHigh, SpeakerSlash, Star } from "@phosphor-icons/react";
+import { convertFileSrc, invoke, isTauri } from "./tauri-shim";
 import { HighlightStrip } from "./HighlightStrip";
 import { matchPlayerFacts, withoutResult } from "./match-presentation";
 import { ChampionIcon } from "./champion-icon";
@@ -14,7 +14,7 @@ import { matchesHighlightSearch } from "./clip-presentation";
 import { killEvents, playingHighlightIndex, alignGeneratedHighlights } from "./kill-overview";
 import { KillOverview } from "./KillOverview";
 import { TrackAudio } from "./TrackAudio";
-import { keepTrack, trackLabels, type TrackRole } from "./audio-tracks";
+import { mixStreams, setHeard, trackLabels, type RoleMix, type TrackRole } from "./audio-tracks";
 import type { ClipInfo, PlayerStats } from "./types";
 
 export type MatchClip = {
@@ -49,6 +49,19 @@ export type MatchRun = {
 const clock = (ms: number) => formatDate(ms, { hour: "numeric", minute: "2-digit" });
 const mmss = (s: number) => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, "0")}`;
 const RESULT = { won: "Won", lost: "Lost", draw: "Draw" } as const;
+
+// Listening mixes: per recording, plus the last one used for new recordings.
+const MIX_KEY = "clipforge.matchMix";
+type MatchMixes = { last: RoleMix; byPath: Record<string, RoleMix> };
+function loadMatchMixes(): MatchMixes {
+  try {
+    const saved = JSON.parse(localStorage.getItem(MIX_KEY) ?? "null") as MatchMixes | null;
+    if (saved?.last && saved.byPath) return saved;
+    // Older builds kept only which roles to hear, for every match.
+    const heard = JSON.parse(localStorage.getItem("clipforge.matchAudio") ?? "null") as TrackRole[] | null;
+    return { last: { heard: heard ?? ["mix"], gain: {} }, byPath: {} };
+  } catch { return { last: { heard: ["mix"], gain: {} }, byPath: {} }; }
+}
 
 export function MatchView({ runs, initialRun, game, icon, starred, onStar, onEdit, onBack, onMontage }: {
   onMontage?:(clips:MatchClip[])=>void;
@@ -90,13 +103,14 @@ export function MatchView({ runs, initialRun, game, icon, starred, onStar, onEdi
 
   useEffect(()=>{const v=video.current;if(!v||full||!source?.range)return;const [start,end]=source.range;if(v.currentTime<start||v.currentTime>=end){v.currentTime=start;setNow(start);}},[full,source?.clip.path,source?.range?.[0],source?.range?.[1]]);
 
-  // Audio tracks of what's playing (game, voice, mic...): pick which to hear.
-  // The choice is remembered by role, so it carries over to other matches.
+  // Audio tracks of what's playing (game, voice, mic...): which to hear and
+  // how loud. Kept by role per recording; a recording opened for the first
+  // time starts from the last mix used, so it carries over between matches.
   const [roles, setRoles] = useState<TrackRole[]>([]);
-  const [heard, setHeard] = useState<TrackRole[]>(() => {
-    try { return JSON.parse(localStorage.getItem("clipforge.matchAudio") ?? "null") ?? ["mix"]; } catch { return ["mix"]; }
-  });
+  const [mixes, setMixes] = useState<MatchMixes>(loadMatchMixes);
   const [mixerReady, setMixerReady] = useState(false);
+  const [mixerOpen, setMixerOpen] = useState(false);
+  const mixerRef = useRef<HTMLDivElement>(null);
   useEffect(() => {
     setRoles([]); setMixerReady(false);
     if (!source) return;
@@ -106,14 +120,30 @@ export function MatchView({ runs, initialRun, game, icon, starred, onStar, onEdi
       .catch(() => {});
     return () => { cancelled = true; };
   }, [source?.clip.path]);
-  const keep = new Set(roles.map((r, i) => (heard.includes(r) ? i : -1)).filter((i) => i >= 0));
-  if (roles.length > 1 && keep.size === 0 && heard.length) keep.add(0); // none of the remembered roles here: the mix
-  function toggleTrack(i: number) {
-    const next = keep.has(i) ? new Set([...keep].filter((t) => t !== i)) : keepTrack(keep, i, roles);
-    const chosen = [...next].map((t) => roles[t]);
-    setHeard(chosen);
-    try { localStorage.setItem("clipforge.matchAudio", JSON.stringify(chosen)); } catch { /* per-session only */ }
+  const roleMix = (source && mixes.byPath[source.clip.path]) || mixes.last;
+  const { keep, gain } = mixStreams(roleMix, roles);
+  function changeMix(next: RoleMix) {
+    if (!source) return;
+    const path = source.clip.path;
+    setMixes((prev) => {
+      const saved = { last: next, byPath: { ...prev.byPath, [path]: next } };
+      try { localStorage.setItem(MIX_KEY, JSON.stringify(saved)); } catch { /* per-session only */ }
+      return saved;
+    });
   }
+  const hearTrack = (i: number, on: boolean) => changeMix(setHeard(roleMix, i, on, roles));
+  const setTrackVolume = (i: number, v: number) => {
+    const next = { ...roleMix, gain: { ...roleMix.gain, [roles[i]]: v } };
+    changeMix(v > 0 && !keep.has(i) ? setHeard(next, i, true, roles) : next);
+  };
+  useEffect(() => {
+    if (!mixerOpen) return;
+    const away = (e: PointerEvent) => { if (!mixerRef.current?.contains(e.target as Node)) setMixerOpen(false); };
+    const esc = (e: KeyboardEvent) => { if (e.key === "Escape") { e.stopPropagation(); setMixerOpen(false); } };
+    document.addEventListener("pointerdown", away);
+    document.addEventListener("keydown", esc, true);
+    return () => { document.removeEventListener("pointerdown", away); document.removeEventListener("keydown", esc, true); };
+  }, [mixerOpen]);
 
   useEffect(() => {
     setPicked(0);
@@ -365,7 +395,7 @@ export function MatchView({ runs, initialRun, game, icon, starred, onStar, onEdi
             if (!full && picked < clips.length - 1) choose(picked + 1, 0, true);
           }}
         />
-        {roles.length > 1 && <TrackAudio key={source.clip.path} video={video} path={source.clip.path} tracks={roles.length} keep={keep} onReady={() => setMixerReady(true)} />}
+        {roles.length > 1 && <TrackAudio key={source.clip.path} video={video} path={source.clip.path} tracks={roles.length} keep={keep} gain={gain} onReady={() => setMixerReady(true)} />}
       </div>
 
       {/* Beside the video: rounds for round games, otherwise the kill feed
@@ -444,15 +474,39 @@ export function MatchView({ runs, initialRun, game, icon, starred, onStar, onEdi
           </button>
           <button type="button" className="tx-btn" aria-label="Next clip" title="Next clip (])" disabled={!full && picked >= clips.length - 1} onClick={() => jump(1)}><SkipForward size={14} weight="fill" /></button>
         </div>
-        {roles.length > 1 && mixerReady && (
-          <div className="mv-tracks" role="group" aria-label="Audio tracks">
-            {trackLabels(roles).map(({ i, label, Icon }) => (
-              <button key={i} type="button" className="mv-track" aria-pressed={keep.has(i)} title={keep.has(i) ? `Mute ${label}` : `Hear ${label}`} onClick={() => toggleTrack(i)}>
-                <Icon size={13} weight={keep.has(i) ? "fill" : "regular"} /><span>{label}</span>
+        {/* Outside the app the audio-track API is missing: show the mixer anyway for design work. */}
+        {roles.length > 1 && (mixerReady || !isTauri) && (() => {
+          const tracks = trackLabels(roles);
+          const heard = tracks.filter((t) => keep.has(t.i));
+          return (
+            <div className="mv-mixer" ref={mixerRef}>
+              <button type="button" className="mv-track" aria-expanded={mixerOpen} aria-haspopup="dialog" title="Audio tracks: choose what to hear and how loud" onClick={() => setMixerOpen((o) => !o)}>
+                {heard.length ? <SpeakerHigh size={13} weight="fill" /> : <SpeakerSlash size={13} />}
+                <span>{heard.length ? heard.map((t) => t.label).join(" + ") : "muted"}</span>
               </button>
-            ))}
-          </div>
-        )}
+              {mixerOpen && (
+                <div className="mv-mixer-panel" role="dialog" aria-label="Audio tracks">
+                  <div className="mv-mixer-head"><span>Audio tracks</span><small>{tracks.length} in file</small></div>
+                  {tracks.map(({ i, label, role, Icon }) => {
+                    const on = keep.has(i);
+                    const vol = gain[i] ?? 1;
+                    return (
+                      <div key={i} className={`mv-mixer-row ${on ? "on" : "off"}`} title={role === "mix" ? "The mix already holds every other track: hearing it mutes them." : role === "desktop" ? "Desktop already holds game, voice chat and other apps." : undefined}>
+                        <button type="button" className="mv-mixer-mute" aria-pressed={on} aria-label={on ? `Mute ${label}` : `Hear ${label}`} title={on ? `Mute ${label}` : `Hear ${label}`} onClick={() => hearTrack(i, !on)}>
+                          <Icon size={14} weight={on ? "fill" : "regular"} />
+                        </button>
+                        <span className="mv-mixer-name">{label}<small>A{i + 1}</small></span>
+                        <input type="range" min={0} max={1} step={0.05} value={vol} aria-label={`${label} volume`} aria-valuetext={`${Math.round(vol * 100)} percent`} title="Double-click resets to 100%" onDoubleClick={() => setTrackVolume(i, 1)} onChange={(e) => setTrackVolume(i, Number(e.target.value))} />
+                        <span className="mv-mixer-pct mono">{on ? `${Math.round(vol * 100)}%` : "off"}</span>
+                      </div>
+                    );
+                  })}
+                  <p className="mv-mixer-note">Mix holds every track, so it plays alone. Saved for this recording.</p>
+                </div>
+              )}
+            </div>
+          );
+        })()}
         {rounds.length > 0 && (
           <div className="mv-round-step" role="group" aria-label="Rounds">
             <button type="button" className="tx-btn" aria-label="Previous round" title="Previous round ([)" onClick={() => stepRound(-1)}><CaretLeft size={13} weight="bold" /></button>

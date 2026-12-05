@@ -58,3 +58,25 @@ export function trackLabels(roles: TrackRole[]): TrackMeta[] {
   if (roles.length <= 1) return [{ i: 0, label: "audio", Icon: SpeakerHigh }];
   return roles.map((role, i) => ({ i, role, ...ROLE_META[role], label: role === "track" ? `track ${i + 1}` : ROLE_META[role].label }));
 }
+
+/// A listening mix kept by role (not stream index), so it means the same in
+/// recordings that skipped a track. Missing gains are 100%.
+export type RoleMix = { heard: TrackRole[]; gain: Partial<Record<TrackRole, number>> };
+
+/// A role mix → this recording's heard streams and per-stream volume. Tracks
+/// that would double a sound drop out by the editor's rule; if none of the
+/// heard roles exist here, the mix plays.
+export function mixStreams(mix: RoleMix, roles: TrackRole[]): { keep: Set<number>; gain: Record<number, number> } {
+  const keep = new Set(roles.map((r, i) => (mix.heard.includes(r) ? i : -1)).filter((i) => i >= 0));
+  if (roles.length > 1 && keep.size === 0 && mix.heard.length) keep.add(0);
+  const gain = Object.fromEntries(roles.map((r, i) => [i, Math.max(0, Math.min(1, mix.gain[r] ?? 1))]));
+  return { keep: withoutOverlaps(keep, roles), gain };
+}
+
+/// Hear or mute stream `track` in a role mix (hearing one drops whatever
+/// would double it).
+export function setHeard(mix: RoleMix, track: number, on: boolean, roles: TrackRole[]): RoleMix {
+  const { keep } = mixStreams(mix, roles);
+  const next = on ? keepTrack(keep, track, roles) : new Set([...keep].filter((t) => t !== track));
+  return { ...mix, heard: [...next].sort((a, b) => a - b).map((t) => roles[t]) };
+}

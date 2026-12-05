@@ -181,6 +181,16 @@ async function mockInvoke(cmd: string, _args?: Record<string, unknown>): Promise
       return [...mockClips];
     case "gen_thumbnails":
       return mockThumbs;
+    case "processing_jobs": {
+      // ?preview=processing: a full match still remuxing plus a highlight being cut.
+      if (new URLSearchParams(location.search).get("preview") !== "processing") return [];
+      const session = mockClips.find(c => / Session /.test(c.name));
+      const clip = mockClips.find(c => !/ Session /.test(c.name));
+      return [
+        session && { id: 1, path: session.path, label: "Finishing full match" },
+        clip && { id: 2, path: clip.path, label: "Cutting highlight" },
+      ].filter(Boolean);
+    }
     case "analyze_black":
       return { is_black: Math.random() < 0.3 };
     case "obs_connect":

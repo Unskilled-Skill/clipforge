@@ -100,6 +100,7 @@ async fn on_clip_saved(
     label: Option<&str>,
     saved_at: std::time::Instant,
 ) -> String {
+    let processing = crate::processing::begin(&path, "Saving clip");
     if let Some(secs) = keep_last {
         let _ = crate::clips::shorten_clip(&path.to_string_lossy(), secs).await;
     }
@@ -127,6 +128,7 @@ async fn on_clip_saved(
         }
         _ => path,
     };
+    drop(processing);
 
     // The footage ends where the save was asked for, not when trimming and
     // renaming finished.

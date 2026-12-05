@@ -1140,6 +1140,10 @@ pub fn list_clips(dir: String) -> Result<Vec<ClipInfo>, String> {
             if ext != "mp4" && ext != "mkv" {
                 return None;
             }
+            // convert_for_preview's scratch file, renamed over the clip when done.
+            if path.file_name()?.to_string_lossy().to_lowercase().ends_with(".converting.mp4") {
+                return None;
+            }
             let meta = e.metadata().ok()?;
             let modified_ms = meta
                 .modified()
@@ -1182,6 +1186,7 @@ pub async fn convert_for_preview(path: String) -> Result<(), String> {
     blocking(move || {
         let ffmpeg = find_ffmpeg().ok_or("ffmpeg is missing")?;
         let src = PathBuf::from(&path);
+        let _processing = crate::processing::begin(&src, "Converting for preview");
         let modified = std::fs::metadata(&src).and_then(|m| m.modified()).ok();
         let tmp = src.with_extension("converting.mp4");
         let encoder = best_h264_encoder(&ffmpeg);
@@ -1594,6 +1599,11 @@ fn gen_thumbnails_blocking(dir: String) -> Result<std::collections::HashMap<Stri
     {
         let cache = DURATION_CACHE.lock().unwrap();
         for clip in &clips {
+            // Half-written: a thumbnail now would be blank (and kept) and
+            // the probe would cache a wrong duration. The job's end refreshes.
+            if crate::processing::is_processing(&clip.path) {
+                continue;
+            }
             let thumb = thumb_of(clip);
             let cached = cache.as_ref().and_then(|m| m.get(&clip.path)).filter(|(mtime, _)| {
                 std::fs::metadata(&clip.path)

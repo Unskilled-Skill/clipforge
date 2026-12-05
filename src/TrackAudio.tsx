@@ -11,11 +11,13 @@ import { convertFileSrc } from "./tauri-shim";
 type TrackList = { length: number; [i: number]: { enabled: boolean } };
 const tracksOf = (el: HTMLMediaElement | null) => (el as unknown as { audioTracks?: TrackList } | null)?.audioTracks;
 
-export function TrackAudio({ video, path, tracks, keep, onReady }: {
+export function TrackAudio({ video, path, tracks, keep, gain, onReady }: {
   video: RefObject<HTMLVideoElement | null>;
   path: string;
   tracks: number;
   keep: Set<number>;
+  /** Volume per track, 0-1 (missing: full). */
+  gain?: Record<number, number>;
   /** Called once the first track is soloed: the toggles now work. */
   onReady: () => void;
 }) {
@@ -24,7 +26,7 @@ export function TrackAudio({ video, path, tracks, keep, onReady }: {
 
   function applyVolumes() {
     for (const [key, el] of Object.entries(els.current)) {
-      if (el) el.volume = soloed.current.has(Number(key)) && keep.has(Number(key)) ? 1 : 0;
+      if (el) el.volume = soloed.current.has(Number(key)) && keep.has(Number(key)) ? Math.max(0, Math.min(1, gain?.[Number(key)] ?? 1)) : 0;
     }
   }
   useEffect(applyVolumes);

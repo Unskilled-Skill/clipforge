@@ -22,6 +22,7 @@ mod health;
 mod logs;
 mod obs;
 mod picture;
+mod processing;
 mod setup;
 mod share;
 mod supervisor;
@@ -381,6 +382,7 @@ pub fn run() {
             Some(vec!["--hidden"]),
         ))
         .setup(move |app| {
+            processing::init(app.handle());
             build_main_window(app.handle())?;
             let handle = app.handle().clone();
             tauri::async_runtime::spawn(supervisor::run(handle));
@@ -536,6 +538,7 @@ pub fn run() {
             clips::restore_clip,
             clips::analyze_black,
             clips::convert_for_preview,
+            processing::processing_jobs,
             clips::gen_thumbnails,
             clips::export_discord,
             export_jobs::render_export_job,

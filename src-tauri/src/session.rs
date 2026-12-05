@@ -161,6 +161,7 @@ async fn save_highlights(app: &AppHandle, session: &str, game: &str, start: Inst
 fn finish(path: &Path, clips_dir: &str, markers: &[f64]) -> Result<String, String> {
     let name = path.file_name().ok_or("bad session path")?;
     let target = crate::clips::reserve_output(Path::new(clips_dir).join(name))?;
+    let _processing = crate::processing::begin(&target, "Finishing full match");
     let ffmpeg = crate::clips::find_ffmpeg();
     let remuxed = ffmpeg.is_some_and(|ffmpeg| {
         crate::clips::ffmpeg_cmd(&ffmpeg)

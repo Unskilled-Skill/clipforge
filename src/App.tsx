@@ -6,6 +6,7 @@ import {buildLibraryGroups} from './library-model';
 import {useExportQueue} from './use-export-queue';
 import {ExportQueuePanel} from './ExportQueuePanel';
 import { Fragment, Suspense, lazy, useMemo, useCallback, useEffect, useRef, useState } from "react";
+import { blockedMessage, processingIndex, processingLabel, processingSummary, type ProcessingJob } from "./processing";
 import { formatDate } from "./format-date";
 import { gameName, momentTitle, killBadge, clipKillCount, matchesClipSearch } from "./clip-presentation";
 import { moveItem } from "./clip-selection";
@@ -545,6 +546,29 @@ function App() {
     if (s.connected) setError(null);
   }, []);
 
+  // Files still being written (match remux, highlight cuts, clip trims):
+  // greyed out and unopenable until done, so they don't look broken.
+  const [processingJobs, setProcessingJobs] = useState<ProcessingJob[]>([]);
+  const processingMap = useMemo(() => processingIndex(processingJobs), [processingJobs]);
+  const processingRef = useRef(processingMap);
+  processingRef.current = processingMap;
+  useEffect(() => {
+    invoke<ProcessingJob[]>("processing_jobs").then(setProcessingJobs).catch(() => {});
+    let prev: ProcessingJob[] = [];
+    const off = listen<ProcessingJob[]>("processing-changed", (e) => {
+      // A job ended: its file is complete now, so list it afresh.
+      if (prev.some((p) => !e.payload.some((n) => n.id === p.id))) refreshClips();
+      prev = e.payload;
+      setProcessingJobs(e.payload);
+    });
+    return () => { off.then((f) => f()); };
+  }, []);
+  function processingBlocked(clip: ClipInfo): boolean {
+    const label = processingLabel(processingRef.current, clip.path);
+    if (label) showToast(blockedMessage(label));
+    return !!label;
+  }
+
   useEffect(() => {
     const unlisteners = [
       // Refresh comes from the dir-watcher's clips-changed event — a second
@@ -962,6 +986,7 @@ function App() {
   }
 
   function selectClip(clip: ClipInfo, range?: [number, number]) {
+    if (processingBlocked(clip)) return;
     setPlayerReload(n => n + 1);
     setSessionClip(null);
     setShowSettings(false);
@@ -985,6 +1010,7 @@ function App() {
   }
 
   function openClip(clip: ClipInfo) {
+    if (processingBlocked(clip)) return;
     setShowSettings(false);
     if (isSession(clip.name) || recordingMetadata[clip.path]?.is_session) { setSelected(null); setMatchView(null); setSessionClip(clip); }
     else selectClip(clip);
@@ -2179,10 +2205,10 @@ function App() {
 
         {sessions.length > 0 && <>
           <div className="st-section">Recent sessions</div>
-          <nav className="st-recent-sessions" aria-label="Recent sessions">{sessions.map(c => <button key={c.path} className={sessionClip?.path === c.path ? "active" : ""} aria-current={sessionClip?.path === c.path ? "page" : undefined} onClick={() => openClip(c)}>
-            <span>{gameName(gameOf(c))}<small>{formatDate(c.modified_ms, { weekday: "short", month: "short", day: "numeric" })}</small></span>
+          <nav className="st-recent-sessions" aria-label="Recent sessions">{sessions.map(c => { const busy = processingLabel(processingMap, c.path); return <button key={c.path} className={`${sessionClip?.path === c.path ? "active" : ""} ${busy ? "processing" : ""}`} aria-current={sessionClip?.path === c.path ? "page" : undefined} aria-disabled={busy ? true : undefined} title={busy ? blockedMessage(busy) : undefined} onClick={() => openClip(c)}>
+            <span>{gameName(gameOf(c))}<small>{busy ? `${busy}…` : formatDate(c.modified_ms, { weekday: "short", month: "short", day: "numeric" })}</small></span>
             <small>{thumbs[c.path]?.duration ? formatDuration(thumbs[c.path].duration) : "Full session"}</small>
-          </button>)}</nav>
+          </button>; })}</nav>
         </>}
         <div className="st-spacer" />
 
@@ -2280,6 +2306,7 @@ function App() {
 
       <a className="skip-main" href="#clipforge-content" onClick={(e) => { e.preventDefault(); document.getElementById("clipforge-content")?.focus(); }}>Skip to main content</a>
       <main className={`main ${!showSettings && !selected ? "st-lib-page" : ""}`} id="clipforge-content" tabIndex={-1}>
+        {processingJobs.length > 0 && <div className="processing-bar" role="status" aria-live="polite"><span className="st-spinner" aria-hidden="true" /><span>{processingSummary(processingJobs)}</span><small>Greyed-out clips open when they're ready.</small></div>}
         {!showSettings && settingsSave.state === "error" && <div className="error-bar" role="alert"><span>Settings were not saved. Your edits are preserved.</span><button className="btn-ghost" onClick={() => { setSelected(null); setShowSettings(true); }}>Review settings</button></div>}
         {showSetupCheck && <SetupCheck
           supervisor={sup}
@@ -2596,20 +2623,25 @@ function App() {
                             </td>
                           </tr>
                         )}
-                        {!folded && isMatchGroup(g) && (
-                          <tr className={`st-group st-group-run ${runFolded(g) ? "folded" : ""}`}>
+                        {!folded && isMatchGroup(g) && (() => {
+                          // The match's recording (or a highlight) is still being written.
+                          const runBusy = g.items.map(({ c }) => processingLabel(processingMap, c.path)).find(Boolean);
+                          return (
+                          <tr className={`st-group st-group-run ${runFolded(g) ? "folded" : ""} ${runBusy ? "processing" : ""}`}>
                             <td colSpan={compactLibrary ? 5 : 8}>
                               <div className="st-group-inner">
                                 <button
                                   type="button"
                                   className="st-group-toggle st-run-toggle"
                                   aria-label={`Watch ${g.runLabel}`}
-                                  title="Open match highlights"
-                                  onClick={() => setMatchView({ bucket: g.date, runKey: g.runKey })}
+                                  aria-disabled={runBusy ? true : undefined}
+                                  title={runBusy ? blockedMessage(runBusy) : "Open match highlights"}
+                                  onClick={() => runBusy ? showToast(blockedMessage(runBusy)) : setMatchView({ bucket: g.date, runKey: g.runKey })}
                                 >
-                                  <Play size={12} weight="fill" />
+                                  {runBusy ? <span className="st-spinner" aria-hidden="true" /> : <Play size={12} weight="fill" />}
                                   <GameMark game={g.runGame} icons={gameIcons} />
                                   <span className="st-run-label">{g.runLabel}</span>
+                                  {runBusy && <span className="st-tag processing">{runBusy}…</span>}
                                 </button>
                                 <span className="st-group-meta">{g.runMeta}</span>
                                 <button
@@ -2625,18 +2657,22 @@ function App() {
                               </div>
                             </td>
                           </tr>
-                        )}
+                          );
+                        })()}
                         {!folded && !runFolded(g) && g.items.map(({ c, i }) => (<LazyTableRow key={c.path} data-clip-path={c.path} render={() => {
                           const markers = markerCounts[c.path] ?? 0;
                           const title = momentTitle(c.name, markers);
                           const kills = clipKillCount(c.name, markers);
                           const ace = killBadge(markers, c.name) === "ACE";
                           const fav = favorites.includes(c.path);
+                          const busy = processingLabel(processingMap, c.path);
                           return (
                             <tr
                               key={c.path}
                               data-clip-path={c.path}
-                              className={`st-row ${i === focusIdx ? "kb-focus" : ""} ${montageSel.has(c.path) ? "picked" : ""} ${isMatchGroup(g) ? "in-run" : ""}`}
+                              aria-disabled={busy ? true : undefined}
+                              title={busy ? blockedMessage(busy) : undefined}
+                              className={`st-row ${i === focusIdx ? "kb-focus" : ""} ${montageSel.has(c.path) ? "picked" : ""} ${isMatchGroup(g) ? "in-run" : ""} ${busy ? "processing" : ""}`}
                               // Roving tabindex: Tab lands on one row, arrows walk
                               // the table (library shortcuts), Enter opens it.
                               tabIndex={i === Math.max(0, focusIdx) ? 0 : -1}
@@ -2674,7 +2710,7 @@ function App() {
                               // Hover a beat → muted looping preview over the still.
                               // The delay keeps fast mouse passes from decoding video.
                               onMouseEnter={() => {
-                                if (reduceMotion) return;
+                                if (reduceMotion || busy) return;
                                 if (hoverTimer.current) clearTimeout(hoverTimer.current);
                                 hoverTimer.current = setTimeout(() => setHoverPath(c.path), 250);
                               }}
@@ -2735,6 +2771,7 @@ function App() {
                                     ) : (
                                       <span className="st-title">
                                         <span title={c.name}>{title}</span>
+                                        {busy && <span className="st-tag processing" role="status"><span className="st-spinner" aria-hidden="true" />{busy}…</span>}
                                         {fav && <Star size={12} weight="fill" color="#f5c518" aria-label="Starred" style={{ flex: "0 0 auto" }} />}
                                         {isSession(c.name) && <span className="st-tag">Full match</span>}
                                         {isEdit(c.name) && <span className="st-tag edit" title="Made by you in the editor">Your edit</span>}
