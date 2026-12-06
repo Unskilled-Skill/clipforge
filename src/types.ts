@@ -45,6 +45,8 @@ export interface Settings {
   session_keep_days?: number;
   /** Keep the window drawn while covered (no dark flash on switch-back); applies at launch. */
   keep_window_drawn?: boolean;
+  /** Turn off ClipForge's animations (the WebView flag applies at launch; the class right away). */
+  reduce_motion?: boolean;
   backup_dir: string;
   catbox_userhash: string;
   auto_clip: boolean;
@@ -122,7 +124,7 @@ export interface PlayerStats {
   cs?: number | null; gold?: number | null; champion_damage?: number | null; vision_score?: number | null;
   finalized?: boolean;
   /** Game-clock seconds of our deaths and assists (League), downs and revives (Hunger). */
-  deaths_at?: number[]; assists_at?: number[]; revives_at?: number[];
+  deaths_at?: number[]; assists_at?: number[]; revives_at?: number[]; player_kills_at?: number[];
 }
 export interface MatchInfo {
   id: string; game: string; source: string; map: string | null; mode: string | null;

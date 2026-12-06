@@ -5,7 +5,7 @@ import {clipTime,guessThumb,discordKbps,formatSize,formatDuration,relativeTime,i
 import {buildLibraryGroups} from './library-model';
 import {useExportQueue} from './use-export-queue';
 import {ExportQueuePanel} from './ExportQueuePanel';
-import { Fragment, Suspense, lazy, useMemo, useCallback, useEffect, useRef, useState } from "react";
+import { Fragment, Suspense, lazy, useMemo, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { blockedMessage, processingIndex, processingLabel, processingSummary, type ProcessingJob } from "./processing";
 import { formatDate } from "./format-date";
 import { gameName, momentTitle, killBadge, clipKillCount, matchesClipSearch } from "./clip-presentation";
@@ -24,6 +24,7 @@ import {
   ArrowLeft,
   ArrowRight,
   ArrowsClockwise,
+  ArrowsOut,
   Camera,
   CheckCircle,
   Circle,
@@ -55,6 +56,7 @@ import {
   Warning,
   X,
 } from "@phosphor-icons/react";
+import { ClipLightbox } from "./ClipLightbox";
 import { AppPickerModal, Modal, OnboardingModal, SettingsPage, VcPickerModal, voiceAppsOf } from "./panels";
 import { keepTrack, streamsForIds, trackLabels, withoutOverlaps, type TrackRole } from "./audio-tracks";
 import { matchMoments } from "./kill-overview";
@@ -82,6 +84,20 @@ const MatchView = lazy(() => import("./MatchView").then((module) => ({ default: 
 // Editor times all read m:ss.t ("0:12.4"); lengths as seconds ("19.2 s").
 // The game's own icon once ClipForge has cached it from the game's .exe;
 // until then a dot in the game's colour. Edits (trims, exports, GIFs) get scissors.
+const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? "" : "s"}`;
+
+/** Short "when" for palette rows: Today 9:14 PM, Yesterday…, Sat…, Dec 1, 9:14 PM. */
+function paletteWhen(ms: number) {
+  const d = new Date(ms);
+  const time = d.toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" });
+  const day = (t: Date) => new Date(t.getFullYear(), t.getMonth(), t.getDate()).getTime();
+  const days = Math.round((day(new Date()) - day(d)) / 86400000);
+  if (days === 0) return `Today ${time}`;
+  if (days === 1) return `Yesterday ${time}`;
+  if (days > 1 && days < 7) return `${d.toLocaleDateString(undefined, { weekday: "short" })} ${time}`;
+  return `${d.toLocaleDateString(undefined, { month: "short", day: "numeric", ...(d.getFullYear() !== new Date().getFullYear() ? { year: "numeric" } : {}) })}, ${time}`;
+}
+
 function GameMark({ game, icons }: { game: string; icons: Record<string, string> }) {
   if (game === "Edits") {
     return <span className="st-game-dot st-game-edits" aria-hidden="true"><Scissors size={13} weight="bold" /></span>;
@@ -268,6 +284,8 @@ function App() {
   const focusPath = useRef<string | null>(null);
   // Back-to-back preview of the selection: queue of paths + position.
   const [previewQueue, setPreviewQueue] = useState<string[] | null>(null);
+  // Clip shown in the large ClipLightbox viewer.
+  const [enlarge, setEnlarge] = useState<{ path: string; title: string; poster?: string; startAt?: number } | null>(null);
   const [previewQIdx, setPreviewQIdx] = useState(0);
   // Index being dragged in the selection-reorder strip.
   const dragFrom = useRef(-1);
@@ -302,6 +320,9 @@ function App() {
     return () => { cancelled = true; };
   }, [inspectorPath, selected, showSettings, sessionClip]);
   useEffect(() => { if (showSettings) setSessionClip(null); }, [showSettings]);
+  // Settings > Advanced > Reduce motion: takes effect at once through this
+  // class (the WebView's own reduced-motion flag follows at the next launch).
+  useEffect(() => { document.documentElement.classList.toggle("no-motion", !!settings?.reduce_motion); }, [settings?.reduce_motion]);
   // Admin banner: also make "restart automatically" this game's rule.
   const [adminAlways, setAdminAlways] = useState(false);
   const [diskFree, setDiskFree] = useState<number | null>(null);
@@ -1467,6 +1488,22 @@ function App() {
     setFocusIdx(-1);
   }, [gameFilter, search, sortBy]);
 
+  // Keep the context menu inside the window: measured after render (its real
+  // size), flipped left/up from the pointer when it would overflow.
+  const ctxMenuRef = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    const el = ctxMenuRef.current;
+    if (!ctxMenu || !el) return;
+    const { width, height } = el.getBoundingClientRect();
+    const m = 8;
+    let x = ctxMenu.x, y = ctxMenu.y;
+    if (x + width > innerWidth - m) x = Math.max(m, x - width);
+    if (y + height > innerHeight - m) y = Math.max(m, y - height);
+    el.style.left = `${Math.min(x, innerWidth - width - m)}px`;
+    el.style.top = `${Math.min(y, innerHeight - height - m)}px`;
+    el.style.transformOrigin = `${x < ctxMenu.x ? "right" : "left"} ${y < ctxMenu.y ? "bottom" : "top"}`;
+  }, [ctxMenu]);
+
   // Any click or Esc anywhere closes the context menu.
   useEffect(() => {
     if (!ctxMenu) return;
@@ -1946,11 +1983,11 @@ function App() {
   const commandItems: StudioCommand[] = commandsOpen ? [
     ...(commandClip && !exporting && !sharing ? [{ id: "export", group: "Actions" as const, label: sessionClip ? "Edit session before exporting" : "Export selected clip for Discord", detail: `${selected ? targetMb : libExportMb} MB`, shortcut: "Ctrl E", keywords: "share copy", run: () => { if (selected) void exportDiscord(); else if (sessionClip) selectClip(sessionClip); else void exportClipForDiscord(commandClip, libExportMb); } }] : []),
     ...(latestClip && !exporting && !sharing ? [{ id: "latest", group: "Actions" as const, label: "Export latest clip for Discord", detail: `${settings.discord_target_mb} MB · ${momentTitle(latestClip.name, markerCounts[latestClip.path] ?? 0)}`, shortcut: "Ctrl Shift E", run: () => void exportClipForDiscord(latestClip, settings.discord_target_mb) }] : []),
-    { id: "settings", group: "Actions", label: "Open settings", shortcut: "Ctrl ,", run: () => { setSelected(null); setShowSettings(true); } },
-    { id: "export-settings", group: "Actions", label: "Settings › Export: Discord upload limit", keywords: "size free nitro", detail: `${settings.discord_target_mb} MB`, run: () => { setSelected(null); setShowSettings(true); requestAnimationFrame(() => document.querySelector<HTMLAnchorElement>('.settings-sections a[href="#settings-export"]')?.click()); } },
-    ...libraryViews.map(v => ({ id: `view-${v.key}`, group: "Views" as const, label: v.label, detail: `${v.count} clips`, run: () => openLibraryView(v.key) })),
-    ...games.map(g => ({ id: `game-${g}`, group: "Games" as const, label: gameName(g), run: () => { setSearch(""); openLibraryView(g); } })),
-    ...[...clips].sort((a,b) => b.modified_ms - a.modified_ms).map(c => ({ id: c.path, group: "Clips" as const, label: momentTitle(c.name, markerCounts[c.path] ?? 0), keywords: `${c.name} ${gameName(gameOf(c))} ${recordingMatchLabel(recordingMetadata[c.path]) ?? ""} ${roundLabel(recordingMetadata[c.path]) ?? ""}`, detail: `${gameName(gameOf(c))} · ${formatDate(c.modified_ms,{year:'numeric',month:'numeric',day:'numeric',hour:'numeric',minute:'2-digit',second:'2-digit'})}`, run: () => openClip(c) })),
+    { id: "settings", group: "Actions", icon: <GearSix size={15} />, label: "Open settings", shortcut: "Ctrl ,", run: () => { setSelected(null); setShowSettings(true); } },
+    { id: "export-settings", group: "Actions", icon: <GearSix size={15} />, label: "Settings › Export: Discord upload limit", keywords: "size free nitro", detail: `${settings.discord_target_mb} MB`, run: () => { setSelected(null); setShowSettings(true); requestAnimationFrame(() => document.querySelector<HTMLAnchorElement>('.settings-sections a[href="#settings-export"]')?.click()); } },
+    ...libraryViews.map(v => ({ id: `view-${v.key}`, group: "Views" as const, label: v.label, detail: plural(v.count, "clip"), run: () => openLibraryView(v.key) })),
+    ...games.map(g => ({ id: `game-${g}`, group: "Games" as const, icon: <GameMark game={g} icons={gameIcons} />, label: gameName(g), detail: plural(clips.filter((c) => gameOf(c) === g).length, "clip"), run: () => { setSearch(""); openLibraryView(g); } })),
+    ...[...clips].sort((a,b) => b.modified_ms - a.modified_ms).map(c => ({ id: c.path, group: "Clips" as const, label: momentTitle(c.name, markerCounts[c.path] ?? 0), keywords: `${c.name} ${gameName(gameOf(c))} ${recordingMatchLabel(recordingMetadata[c.path]) ?? ""} ${roundLabel(recordingMetadata[c.path]) ?? ""}`, detail: [paletteWhen(c.modified_ms), thumbs[c.path]?.duration ? formatDuration(thumbs[c.path].duration) : null].filter(Boolean).join(" · "), run: () => openClip(c) })),
   ] : [];
   const inspector = (() => {
     if (!inspected) {
@@ -2688,7 +2725,7 @@ function App() {
                                 if (e.key === "F10" && e.shiftKey) {
                                   e.preventDefault(); e.stopPropagation();
                                   const r = e.currentTarget.getBoundingClientRect();
-                                  setCtxMenu({ x: Math.min(r.left + 120, window.innerWidth - 200), y: Math.min(r.bottom, window.innerHeight - 300), clip: c });
+                                  setCtxMenu({ x: r.left + 120, y: r.bottom, clip: c });
                                 }
                               }}
                               onFocus={(e) => {
@@ -2708,8 +2745,8 @@ function App() {
                                 e.preventDefault();
                                 e.stopPropagation();
                                 setCtxMenu({
-                                  x: Math.min(e.clientX, window.innerWidth - 200),
-                                  y: Math.min(e.clientY, window.innerHeight - 300),
+                                  x: e.clientX,
+                                  y: e.clientY,
                                   clip: c,
                                 });
                               }}
@@ -2737,7 +2774,12 @@ function App() {
                               </td>
                               <td>
                                 <div className="st-clip">
-                                  <div className="st-thumb">
+                                  <div
+                                    className="st-thumb enlargeable"
+                                    title="Click to enlarge"
+                                    onClick={(e) => { if (e.shiftKey) return; e.stopPropagation(); setEnlarge({ path: c.path, title, poster: convertFileSrc(thumbs[c.path]?.thumb ?? guessThumb(c.path)) }); }}
+                                    onDoubleClick={(e) => e.stopPropagation()}
+                                  >
                                     <img
                                       // Remount when the backend confirms the thumb, so a
                                       // guess that 404'd (fresh clip) retries once the file exists.
@@ -2745,6 +2787,8 @@ function App() {
                                       src={convertFileSrc(thumbs[c.path]?.thumb ?? guessThumb(c.path))}
                                       alt=""
                                       loading="lazy"
+                                      ref={(el) => { if (el?.complete && el.naturalWidth) el.classList.add("loaded"); }}
+                                      onLoad={(e) => e.currentTarget.classList.add("loaded")}
                                       onError={(e) => (e.currentTarget.style.visibility = "hidden")}
                                     />
                                     {hoverPath === c.path && !reduceMotion && (
@@ -2845,7 +2889,7 @@ function App() {
                                       aria-label={`More actions for ${title}`}
                                       onClick={(e) => {
                                         const r = e.currentTarget.getBoundingClientRect();
-                                        setCtxMenu({ x: Math.min(r.left, window.innerWidth - 200), y: Math.min(r.bottom, window.innerHeight - 300), clip: c });
+                                        setCtxMenu({ x: r.left, y: r.bottom, clip: c });
                                       }}
                                     >
                                       <DotsThree size={16} weight="bold" />
@@ -3545,8 +3589,10 @@ function App() {
       )}
 
       {commandsOpen && <StudioCommands items={commandItems} onClose={() => setCommandsOpen(false)} />}
+      {enlarge && <ClipLightbox key={enlarge.path} {...enlarge} onClose={() => setEnlarge(null)} />}
+
       {ctxMenu && (
-        <div className="ctx-menu" role="dialog" aria-label="Clip actions" style={{ left: ctxMenu.x, top: ctxMenu.y }}
+        <div ref={ctxMenuRef} className="ctx-menu" role="dialog" aria-label="Clip actions" style={{ left: ctxMenu.x, top: ctxMenu.y }}
           onKeyDown={(e) => {
             if (!["ArrowDown", "ArrowUp", "Home", "End", "Tab"].includes(e.key)) return;
             e.preventDefault(); e.stopPropagation();
@@ -3558,15 +3604,22 @@ function App() {
           <button onClick={() => { openClip(ctxMenu.clip); setCtxMenu(null); }}>
             <Play size={14} weight="fill" />
             Open in editor
+            <kbd>Enter</kbd>
+          </button>
+          <button onClick={() => { const c = ctxMenu.clip; setEnlarge({ path: c.path, title: momentTitle(c.name, markerCounts[c.path] ?? 0), poster: convertFileSrc(thumbs[c.path]?.thumb ?? guessThumb(c.path)) }); setCtxMenu(null); }}>
+            <ArrowsOut size={14} />
+            Enlarge
           </button>
           <button onClick={() => copyClip(ctxMenu.clip)}>
             <Copy size={14} />
-            Copy file — paste in Discord
+            Copy file
+            <small>for Discord</small>
           </button>
           <div className="ctx-sep" />
           <button onClick={() => toggleFavorite(ctxMenu.clip)}>
             <Star size={14} weight={favorites.includes(ctxMenu.clip.path) ? "fill" : "regular"} />
             {favorites.includes(ctxMenu.clip.path) ? "Unfavorite" : "Favorite"}
+            <kbd>S</kbd>
           </button>
           <button onClick={() => startLibRename(ctxMenu.clip)}>
             <PencilSimple size={14} />
@@ -3584,6 +3637,7 @@ function App() {
           <button className="danger" disabled={deleting || restoring} onClick={() => deleteClip(ctxMenu.clip)}>
             <Trash size={14} />
             Delete
+            <kbd>Del</kbd>
           </button>
         </div>
       )}

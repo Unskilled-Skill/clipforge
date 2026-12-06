@@ -1859,3 +1859,30 @@ button, a { touch-action: manipulation; -webkit-tap-highlight-color: transparent
 .settings-body > .health-group { position: static; }
 .toggle-card { border: 0; border-bottom: 1px solid var(--border-subtle); border-radius: 0; background: none; padding: 12px 0; }
 .toggle-card:hover { border-color: var(--border-subtle); }
+
+/* ---- Enter motion for overlays ----
+   Menus, popovers, dialogs and side panels ease in from where they come
+   from; closing stays instant. Reduced motion keeps the fade only, and
+   Settings > Reduce motion (.no-motion) zeroes all of it. */
+@keyframes cf-pop-in { from { opacity: 0; transform: scale(0.96); } }
+@keyframes cf-fade-in { from { opacity: 0; } }
+@keyframes cf-slide-in-right { from { transform: translateX(24px); opacity: 0; } }
+.ctx-menu { transform-origin: top left; animation: cf-pop-in 140ms var(--ease-out); }
+.mv-mixer-panel, .mv-layout-panel { transform-origin: bottom right; animation: cf-pop-in 150ms var(--ease-out); }
+.modal-backdrop { animation: cf-fade-in var(--duration-state) var(--ease-out); }
+.modal-backdrop > .modal { animation: cf-pop-in var(--duration-feedback) var(--ease-out); }
+.work-panel { animation: cf-slide-in-right var(--duration-feedback) var(--ease-out); }
+@media (prefers-reduced-motion: reduce) {
+  .ctx-menu, .mv-mixer-panel, .mv-layout-panel, .modal-backdrop > .modal, .work-panel { animation-name: cf-fade-in; }
+}
+/* Library: a clip that finishes processing eases out of its greyed state,
+   and thumbnails fade in as they load instead of popping. */
+.st-row > td, .st-row .st-thumb, .st-row .st-sub, .st-row .st-title > span:first-child { transition: opacity var(--duration-slow) ease; }
+.st-thumb img { opacity: 0; transition: opacity 160ms ease; }
+.st-thumb img.loaded { opacity: 1; }
+/* Settings: the section jumped to from the nav flashes its title once. */
+@keyframes cf-title-flash { 30% { color: var(--st-accent-text); } }
+.settings-body .set-head-title:focus { outline: none; animation: cf-title-flash 700ms ease; }
+@media (prefers-reduced-motion: reduce) {
+  .settings-body .set-head-title:focus { animation: none; }
+}

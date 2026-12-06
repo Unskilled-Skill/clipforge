@@ -274,6 +274,11 @@ pub struct Settings {
     /// flash when switching back). Applies at the next launch.
     #[serde(default)]
     pub keep_window_drawn: bool,
+    /// Turn off ClipForge's animations (player enlarge glide, panel
+    /// transitions). Off by default: the app animates even when Windows has
+    /// "Animation effects" off. The WebView flag applies at the next launch.
+    #[serde(default)]
+    pub reduce_motion: bool,
     /// Folder favorited clips are copied to after games (e.g. a Google
     /// Drive folder). Empty = backups off. See `backup.rs`.
     #[serde(default)]
@@ -441,6 +446,7 @@ impl Default for Settings {
             max_storage_gb: default_max_storage_gb(),
             session_keep_days: 0,
             keep_window_drawn: false,
+            reduce_motion: false,
             backup_dir: String::new(),
             catbox_userhash: String::new(),
             auto_clip: false,

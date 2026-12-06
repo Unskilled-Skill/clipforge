@@ -298,7 +298,8 @@ pub struct Placed {
     pub clock_zero: f64,
     /// Kills (mob and player), in recording seconds.
     pub kills: Vec<f64>,
-    pub player_kills: usize,
+    /// Player kills (the rest of `kills` are mobs), in expedition-clock seconds.
+    pub player_kills: Vec<f64>,
     /// Downs and the death, and revives, in expedition-clock seconds.
     pub downs: Vec<f64>,
     pub revives: Vec<f64>,
@@ -325,7 +326,7 @@ pub fn place(events: &[Event], banner: f64, duration: f64) -> Option<Placed> {
     Some(Placed {
         clock_zero,
         kills,
-        player_kills: events.iter().filter(|e| e.kind == Kind::Player).count(),
+        player_kills: clock(&[Kind::Player]),
         downs: clock(&[Kind::Down, Kind::Death]),
         revives: clock(&[Kind::Revive]),
         extracted: last.kind == Kind::Extract,
@@ -439,7 +440,7 @@ mod tests {
         // Clock zero 481 s before the recording: 10 s is before it started.
         assert_eq!(p.clock_zero, -481.0);
         assert_eq!(p.kills, vec![19.0]);
-        assert_eq!(p.player_kills, 1);
+        assert_eq!(p.player_kills, vec![500.0]);
         assert!(p.extracted);
     }
 }

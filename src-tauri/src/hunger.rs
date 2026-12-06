@@ -402,7 +402,7 @@ fn place(app: &AppHandle, rec: &Saved, strip: &Strip) {
     crate::logs::line(&format!(
         "hunger: chronology placed: {} kills ({} players), {} downs, {} revives",
         placed.kills.len(),
-        placed.player_kills,
+        placed.player_kills.len(),
         placed.downs.len(),
         placed.revives.len()
     ));
@@ -428,7 +428,8 @@ fn fill_info(info: &mut crate::matchdata::MatchInfo, clock_start: f64, placed: &
     info.clock_start = Some(clock_start);
     info.result = Some(if placed.extracted { "won" } else { "lost" }.into());
     let stats = info.player_stats.get_or_insert_with(Default::default);
-    stats.kills = Some(placed.player_kills as u32);
+    stats.kills = Some(placed.player_kills.len() as u32);
+    stats.player_kills_at = placed.player_kills.clone();
     stats.deaths = Some(placed.downs.len() as u32);
     stats.deaths_at = placed.downs.clone();
     stats.revives_at = placed.revives.clone();
@@ -833,7 +834,7 @@ mod tests {
                 "  {banner:7.0} s: {} {} kills ({} players), {} downs, {} revives, clock 0:00 at {:.0} s",
                 if placed.extracted { "extracted," } else { "died," },
                 placed.kills.len(),
-                placed.player_kills,
+                placed.player_kills.len(),
                 placed.downs.len(),
                 placed.revives.len(),
                 placed.clock_zero

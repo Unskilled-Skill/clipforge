@@ -44,10 +44,15 @@ fn build_main_window(app: &tauri::AppHandle) -> tauri::Result<()> {
     // WebView2 drops what it drew while another window fully covers it,
     // so switching back shows a dark frame first. Opt-in: covered, it keeps
     // drawing (Settings > Advanced > Keep window drawn when covered).
-    if clips::load_settings_inner(app).keep_window_drawn {
+    let settings = clips::load_settings_inner(app);
+    if settings.keep_window_drawn {
         args.push_str(",CalculateNativeWinOcclusion");
     }
     args.push_str(" --enable-blink-features=AudioVideoTracks");
+    // Windows "Animation effects" off reaches every app as
+    // prefers-reduced-motion. ClipForge animates regardless unless its own
+    // setting (Settings > Advanced > Reduce motion) says not to.
+    args.push_str(if settings.reduce_motion { " --force-prefers-reduced-motion" } else { " --force-prefers-no-reduced-motion" });
     tauri::WebviewWindowBuilder::new(app, "main", tauri::WebviewUrl::default())
         .title("ClipForge")
         .inner_size(1280.0, 800.0)
@@ -200,6 +205,12 @@ fn save_pending_update(app: &AppHandle, version: &str, notes: Option<&str>) {
         });
         let _ = std::fs::write(path, raw.to_string());
     }
+}
+
+/// A line from the UI (player diagnostics) into the app log.
+#[tauri::command]
+fn ui_log(msg: String) {
+    logs::line(&format!("ui: {}", msg.chars().take(500).collect::<String>()));
 }
 
 /// Release notes of the update that just installed — Some only on the first
@@ -552,6 +563,7 @@ pub fn run() {
             clips::list_audio_tracks,
             clips::clip_fps,
             clips::audio_track_roles,
+            ui_log,
             clips::gen_waveform,
             clips::gen_waveforms,
             clips::export_montage,

@@ -870,8 +870,11 @@ export function SettingsPage(props: {
     const target = document.getElementById(`settings-${id}`);
     const disclosure = target?.closest("details");
     if (disclosure) disclosure.open = true;
-    pinnedUntil.current = Date.now() + 700;
-    target?.scrollIntoView({ block: "start" });
+    // Glide to the section unless motion is off; the scroll spy stays pinned
+    // until the glide has landed.
+    const still = document.documentElement.classList.contains("no-motion") || matchMedia("(prefers-reduced-motion: reduce)").matches;
+    pinnedUntil.current = Date.now() + (still ? 700 : 1200);
+    target?.scrollIntoView({ block: "start", behavior: still ? "auto" : "smooth" });
     setActiveSection(id);
     const heading = target?.querySelector<HTMLElement>("h2");
     if (heading) { heading.tabIndex = -1; heading.focus({ preventScroll: true }); }
@@ -1649,6 +1652,23 @@ export function SettingsPage(props: {
                   aria-checked={!!settings.keep_window_drawn}
                   aria-label="Keep window drawn when covered"
                   onClick={() => saveSettings({ ...settings, keep_window_drawn: !settings.keep_window_drawn })}
+                >
+                  <span className="knob" />
+                </button>
+              </div>
+              <div className="toggle-card">
+                <div className="toggle-text">
+                  <span className="toggle-title">Reduce motion</span>
+                  <span className="toggle-desc">
+                    Turns off ClipForge's animations, like the player gliding open when enlarged. ClipForge animates even when Windows animation effects are off, unless this is on.
+                  </span>
+                </div>
+                <button
+                  className={`switch ${settings.reduce_motion ? "on" : ""}`}
+                  role="switch"
+                  aria-checked={!!settings.reduce_motion}
+                  aria-label="Reduce motion"
+                  onClick={() => saveSettings({ ...settings, reduce_motion: !settings.reduce_motion })}
                 >
                   <span className="knob" />
                 </button>

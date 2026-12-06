@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { Export, X } from "@phosphor-icons/react";
 import type { ExportQueue, ExportJob } from "./export-queue";
 import { invoke, openDialog } from "./tauri-shim";
 export function ExportQueuePanel({
@@ -22,8 +23,8 @@ export function ExportQueuePanel({
     <section className="work-panel" aria-label="Export queue">
       <header>
         <h2>Exports</h2>
-        <button className="st-ghost" onClick={onClose}>
-          Close
+        <button className="modal-close" onClick={onClose} aria-label="Close">
+          <X size={16} />
         </button>
       </header>
       <div className="work-destination">
@@ -52,10 +53,17 @@ export function ExportQueuePanel({
       </p>
       {error && <p role="alert">{error}</p>}
       {!jobs.length ? (
-        <p>
-          No exports queued. Export a clip or select several clips in the
-          library.
-        </p>
+        <div className="work-empty">
+          <Export size={28} weight="light" aria-hidden="true" />
+          <strong>No exports yet</strong>
+          <span>
+            Export a clip from the editor, or select several clips in the
+            library to queue them together.
+          </span>
+          <button className="st-ghost" onClick={onClose}>
+            Browse clips
+          </button>
+        </div>
       ) : (
         <ol className="work-jobs">
           {jobs.map((j) => (

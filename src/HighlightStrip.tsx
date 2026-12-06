@@ -1,5 +1,5 @@
 import {HighlightActions} from './HighlightActions';
-import { useEffect, useRef, useState, type CSSProperties } from "react";
+import { useEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import { CaretLeft, CaretRight, FilmStrip, Play } from "@phosphor-icons/react";
 import { convertFileSrc, invoke } from "./tauri-shim";
 import type { MatchClip } from "./MatchView";
@@ -8,7 +8,9 @@ import { matchesHighlightSearch } from "./clip-presentation";
 const duration = (seconds: number) => `${Math.floor(seconds / 60)}:${String(Math.floor(seconds % 60)).padStart(2, "0")}`;
 
 /** A sequence of highlights, rather than a compressed map of match time. */
-export function HighlightStrip({ clips, activeIndex, nowAt, markers, timeLabel, onChoose, search, multikillsOnly, onSearchChange, onMultikillsOnlyChange, onAdjust, onDismiss, sourceDuration }: {
+export function HighlightStrip({ clips, activeIndex, nowAt, markers, timeLabel, onChoose, search, multikillsOnly, onSearchChange, onMultikillsOnlyChange, onAdjust, onDismiss, sourceDuration, actions }: {
+  /** Extra controls for the header (montage, restore). */
+  actions?: ReactNode;
   onAdjust:(c:MatchClip,r:[number,number])=>void; onDismiss:(c:MatchClip)=>void; sourceDuration:(c:MatchClip)=>number;
   clips: { c: MatchClip; i: number }[];
   activeIndex: number;
@@ -58,6 +60,7 @@ export function HighlightStrip({ clips, activeIndex, nowAt, markers, timeLabel, 
         <div className="mv-highlight-filters">
           <input type="search" aria-label="Search match highlights" placeholder="Find a highlight…" value={search} onChange={(e) => onSearchChange(e.target.value)} />
           <button type="button" aria-pressed={multikillsOnly} onClick={() => onMultikillsOnlyChange(!multikillsOnly)}>Multikills only</button>
+          {actions}
         </div>
         <div className="mv-highlights-tools">
           <label>Thumbnail size <input aria-label="Thumbnail size" type="range" min={160} max={280} step={24} value={size} onChange={(e) => setSize(Number(e.target.value))} /></label>
@@ -86,7 +89,7 @@ export function HighlightStrip({ clips, activeIndex, nowAt, markers, timeLabel, 
                 </span>
                 <span className="mv-highlight-caption"><strong>{title}</strong><small>{timeLabel(c.start)}</small></span>
               </button>
-              <div className="mv-highlight-events" aria-label={`Kill moments in ${title}`}>
+              <div className="mv-highlight-events" aria-label={`Kill moments in ${title}`} title={times.length ? "Kill moments: click one to play from there" : undefined}>
                 {times.map((t, n) => <button type="button" key={`${t}-${n}`} style={{ left: `${Math.max(3, Math.min(97, t / seconds * 100))}%` }} aria-label={`Play from kill ${n + 1} at ${duration(t)}`} title={`Kill at ${duration(t)}`} onClick={() => onChoose(i, Math.max(0, t - 2))} />)}
               </div>
               <HighlightActions key={`${c.id??c.clip.path}:${c.range}`} clip={c} sourceDuration={sourceDuration(c)} onAdjust={onAdjust} onDismiss={onDismiss}/>

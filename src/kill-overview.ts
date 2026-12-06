@@ -2,7 +2,9 @@ import type { MatchClip } from "./MatchView";
 import { recordingSessionKey } from "./library-groups.ts";
 import type { PlayerStats } from "./types";
 
-export type MomentKind = "death" | "assist" | "revive";
+/** "player" marks a kill of another player (Hunger): it tags kill pins
+ * instead of drawing its own marker. */
+export type MomentKind = "death" | "assist" | "revive" | "player";
 export type Moment = { at: number; kind: MomentKind };
 /** Deaths, assists and revives of every match that has a game clock
  * (`clock_start`, Unix seconds), as wall-clock ms, in order. */
@@ -11,7 +13,13 @@ export function matchMoments(matches: { clock_start?: number | null; player_stat
     ...(p.deaths_at ?? []).map((t) => ({ at: (clock_start + t) * 1000, kind: "death" as const })),
     ...(p.assists_at ?? []).map((t) => ({ at: (clock_start + t) * 1000, kind: "assist" as const })),
     ...(p.revives_at ?? []).map((t) => ({ at: (clock_start + t) * 1000, kind: "revive" as const })),
+    ...(p.player_kills_at ?? []).map((t) => ({ at: (clock_start + t) * 1000, kind: "player" as const })),
   ]).sort((a, b) => a.at - b.at);
+}
+
+/** Kills within 1.5 s of a player-kill moment were players; the rest mobs. */
+export function isPlayerKill(at: number, moments: Moment[]): boolean {
+  return moments.some((m) => m.kind === "player" && Math.abs(m.at - at) <= 1500);
 }
 
 /** Older generated clips were stamped at save time. Recover their source

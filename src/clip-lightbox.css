@@ -1,0 +1,147 @@
+/* Enlarged clip viewer (ClipLightbox). */
+.clip-lightbox {
+  width: min(1600px, 94vw);
+  max-height: 94vh;
+  background: var(--surface-card);
+  border: 1px solid var(--border-control);
+  border-radius: var(--radius-dialog);
+  box-shadow: 0 24px 60px rgba(0, 0, 0, 0.6);
+  overflow: hidden;
+  overscroll-behavior: contain;
+}
+.clb-box { display: flex; flex-direction: column; background: var(--surface-card); }
+.clb-stage {
+  position: relative;
+  overflow: hidden;
+  aspect-ratio: 16 / 9;
+  max-height: calc(94vh - 84px);
+  background: #000;
+  cursor: pointer;
+  touch-action: none;
+  user-select: none;
+}
+.clb-stage.zoomed { cursor: grab; }
+.clb-stage.zoomed:active { cursor: grabbing; }
+.clb-stage video {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  display: block;
+  transform-origin: 0 0;
+  background: #000;
+  opacity: 0;
+  transition: opacity var(--duration-state) var(--ease-out);
+}
+.clb-stage video.ready { opacity: 1; }
+/* Loading backdrop: the small thumbnail, blurred and dimmed so its low
+   resolution reads as a placeholder, not as the clip. */
+.clb-poster {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  filter: blur(28px) brightness(.45) saturate(1.2);
+  transform: scale(1.12);
+  pointer-events: none;
+}
+.clb-poster + video { position: relative; }
+.clb-osd {
+  position: absolute;
+  top: var(--space-md);
+  left: var(--space-md);
+  padding: 4px 8px;
+  border-radius: var(--radius-control);
+  background: rgba(0, 0, 0, 0.7);
+  color: var(--text-primary);
+  font-size: var(--text-sm);
+  pointer-events: none;
+}
+.clb-bar {
+  display: flex;
+  align-items: center;
+  gap: var(--space-sm);
+  padding: var(--space-sm) var(--space-md);
+  border-top: 1px solid var(--border-subtle);
+}
+.clb-seek { flex: 1; min-width: 80px; accent-color: var(--accent-action); }
+.clb-time { color: var(--text-secondary); font-size: var(--text-xs); min-width: 34px; text-align: center; }
+.clb-btn, .clb-chip {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  height: 28px;
+  min-width: 28px;
+  padding: 0 6px;
+  border: 1px solid transparent;
+  border-radius: var(--radius-control);
+  background: transparent;
+  color: var(--text-soft);
+  font-size: var(--text-xs);
+  cursor: pointer;
+  transition: background var(--duration-hover), color var(--duration-hover);
+}
+.clb-chip { border-color: var(--border-control); }
+.clb-btn:hover, .clb-chip:hover { background: var(--surface-control); color: var(--text-primary); }
+.clb-btn:focus-visible, .clb-chip:focus-visible { outline: 2px solid var(--accent-action); outline-offset: 1px; }
+.clb-hint {
+  display: flex;
+  justify-content: space-between;
+  gap: var(--space-md);
+  margin: 0;
+  padding: 0 var(--space-md) var(--space-sm);
+  color: var(--text-muted);
+  font-size: var(--text-xs);
+}
+.clb-title { color: var(--text-soft); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+/* Fullscreen: the video takes everything, the bar floats over the bottom. */
+.clb-box.full { width: 100vw; height: 100vh; background: #000; position: relative; }
+.clb-box.full .clb-stage { aspect-ratio: auto; max-height: none; flex: 1; }
+.clb-box.full .clb-hint { display: none; }
+.clb-box.full .clb-bar {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  background: linear-gradient(transparent, rgba(0, 0, 0, 0.8));
+  border-top: 0;
+  opacity: 0;
+  transition: opacity var(--duration-state);
+}
+.clb-box.full:hover .clb-bar, .clb-box.full .clb-bar:focus-within { opacity: 1; }
+
+/* Library thumbnails open the viewer. */
+.st-thumb.enlargeable { cursor: zoom-in; }
+
+@media (prefers-reduced-motion: reduce) {
+  .clb-btn, .clb-chip, .clb-box.full .clb-bar, .mv-enlarge { transition: none; }
+}
+
+/* Match view theater: the player takes the window; the transport, audio mixer
+   and match timeline stay under it. The change glides (view transition). */
+.st-mv.theater { position: fixed; inset: 0; z-index: 90; display: flex; flex-direction: column; overflow: hidden; background: #0b0b0d; }
+.st-mv.theater > :not(.st-mv-stage):not(.st-mv-bar):not(.ko) { display: none; }
+.st-mv.theater .st-mv-stage { flex: 1; min-height: 0; padding: var(--space-md) var(--space-md) 0; cursor: zoom-out; }
+.st-mv.theater .mv-side { display: none; }
+.st-mv.theater .st-mv-player { flex: 1; height: 100%; max-width: none; aspect-ratio: auto; cursor: default; }
+.st-mv.theater:fullscreen .st-mv-stage { padding: 0; }
+/* Theater keeps it to three calm rows: picture, transport, one slim timeline. */
+.st-mv.theater .st-mv-stage { padding: 0; }
+.st-mv.theater .st-mv-player { border-radius: 0; }
+.st-mv.theater .st-mv-bar, .st-mv.theater > .ko { background: #111114; border-top-color: #1d1d22; }
+.st-mv.theater > .ko { padding: 4px 18px 6px; }
+.st-mv.theater .ko-toolbar { flex-wrap: nowrap; min-height: 24px; gap: 12px; }
+.st-mv.theater .ko-zoom, .st-mv.theater .ko-hint { display: none; }
+.st-mv.theater .ko-track { height: 44px; margin-top: 2px; }
+.st-mv .st-mv-player { view-transition-name: mv-player; position: relative; }
+.st-mv .st-mv-bar { view-transition-name: mv-bar; }
+.st-mv > .ko { view-transition-name: mv-ko; }
+::view-transition-group(*) { animation-duration: 320ms; animation-timing-function: cubic-bezier(0.2, 0, 0, 1); }
+::view-transition-old(root), ::view-transition-new(root) { animation-duration: 220ms; }
+::view-transition-old(mv-player), ::view-transition-new(mv-player) { height: 100%; object-fit: contain; }
+.mv-enlarge { position: absolute; top: 10px; right: 10px; z-index: 4; display: grid; place-items: center; width: 34px; height: 34px; padding: 0; border: 1px solid #ffffff26; border-radius: 8px; background: #0009; color: #fff; opacity: 0; transition: opacity 160ms ease, background 160ms ease; cursor: pointer; }
+.st-mv-player:hover .mv-enlarge, .mv-enlarge:focus-visible { opacity: 1; }
+.mv-enlarge:hover { background: #000c; }
+.st-mv-player { cursor: zoom-in; }

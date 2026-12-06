@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { PencilSimple, X } from "@phosphor-icons/react";
 import type { MatchClip } from "./MatchView";
 import { checkedRange } from "./highlight-curation";
 export function HighlightActions({
@@ -16,14 +17,18 @@ export function HighlightActions({
     [end, setEnd] = useState(
       String(clip.range?.[1] ?? (clip.end - clip.start) / 1000),
     ),
-    [error, setError] = useState("");
+    [error, setError] = useState(""),
+    [open, setOpen] = useState(false);
   if (clip.full) return null;
   return (
-    <details className="highlight-actions">
-      <summary>Edit highlight</summary>
+    <details className="highlight-actions" onToggle={(e) => setOpen(e.currentTarget.open)}>
+      <summary aria-label={open ? "Close highlight editor" : "Edit highlight"} title={open ? "Close" : "Edit highlight"}>
+        {open ? <X size={13} /> : <PencilSimple size={13} />}
+      </summary>
       <div>
+        <div className="highlight-range">
         <label>
-          Start (seconds)
+          Start
           <input
             aria-label="Highlight start seconds"
             type="number"
@@ -35,7 +40,7 @@ export function HighlightActions({
           />
         </label>
         <label>
-          End (seconds)
+          End
           <input
             aria-label="Highlight end seconds"
             type="number"
@@ -46,6 +51,8 @@ export function HighlightActions({
             onChange={(e) => setEnd(e.target.value)}
           />
         </label>
+        <span>s</span>
+        </div>
         <button
           className="st-ghost"
           onClick={() => {
@@ -60,14 +67,15 @@ export function HighlightActions({
             }
           }}
         >
-          Save boundaries
+          Save
         </button>
-        <button className="st-ghost" onClick={() => onDismiss(clip)}>
-          Dismiss detection
+        <button
+          className="st-ghost"
+          title="Hides this highlight. Your recording stays in the library."
+          onClick={() => onDismiss(clip)}
+        >
+          Dismiss
         </button>
-        <small>
-          Hides this highlight. Your recording stays in the library.
-        </small>
         {error && <p role="alert">{error}</p>}
       </div>
     </details>

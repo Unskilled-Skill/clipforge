@@ -4,16 +4,19 @@ import {curateClip,readDecisions,highlightKey,type Decision} from './highlight-c
 // the player runs through the saved clips in sequence.
 
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { flushSync } from "react-dom";
 import { formatDate } from "./format-date";
-import { ArrowLeft, CaretLeft, CaretRight, Crosshair, FilmStrip, Pause, Play, Scissors, SkipBack, SkipForward, SpeakerHigh, SpeakerSlash, Star } from "@phosphor-icons/react";
+import { ArrowLeft, ArrowsIn, ArrowsOut, CornersOut, CaretLeft, CaretRight, Crosshair, FilmStrip, Pause, Play, Scissors, SkipBack, SkipForward, SpeakerHigh, SpeakerSlash, Star, User, Layout } from "@phosphor-icons/react";
 import { convertFileSrc, invoke, isTauri } from "./tauri-shim";
 import { HighlightStrip } from "./HighlightStrip";
 import { matchPlayerFacts, withoutResult } from "./match-presentation";
 import { ChampionIcon } from "./champion-icon";
 import { matchesHighlightSearch } from "./clip-presentation";
-import { killEvents, matchMoments, playingHighlightIndex, alignGeneratedHighlights, type Moment } from "./kill-overview";
-import { KillOverview } from "./KillOverview";
-import { TrackAudio } from "./TrackAudio";
+import { killEvents, matchMoments, playingHighlightIndex, alignGeneratedHighlights, isPlayerKill, type Moment, type MomentKind } from "./kill-overview";
+import { KillOverview, MomentIcon, MOMENT_NAMES } from "./KillOverview";
+import { TrackAudio, tracksOf } from "./TrackAudio";
+import { playerLog, watchVideo } from "./player-diag";
+import "./clip-lightbox.css";
 import { mixStreams, setHeard, trackLabels, type RoleMix, type TrackRole } from "./audio-tracks";
 import type { ClipInfo, PlayerStats } from "./types";
 
@@ -66,6 +69,12 @@ function loadMatchMixes(): MatchMixes {
   } catch { return { last: { heard: ["mix"], gain: {} }, byPath: {} }; }
 }
 
+type MatchLayout = { nav: boolean; head: boolean; tabs: boolean; side: boolean; ko: boolean; strip: boolean; sideW?: number; stageH?: number };
+const LAYOUT_DEFAULT: MatchLayout = { nav: true, head: true, tabs: true, side: true, ko: true, strip: true };
+const LAYOUT_PARTS: [keyof Omit<MatchLayout, "sideW" | "stageH">, string][] = [
+  ["nav", "Library sidebar"], ["head", "Match header"], ["tabs", "Match tabs"], ["side", "Side panel"], ["ko", "Kill timeline"], ["strip", "Highlights"],
+];
+
 export function MatchView({ runs, initialRun, game, icon, starred, onStar, onEdit, onBack, onMontage }: {
   onMontage?:(clips:MatchClip[])=>void;
   runs: MatchRun[];
@@ -97,6 +106,15 @@ export function MatchView({ runs, initialRun, game, icon, starred, onStar, onEdi
   const side = useRef<HTMLElement>(null);
   const sideKey = useRef("");
   const pendingSeek = useRef<number | null>(null);
+  // Where the latest seek is headed. A drag fires many seeks; the video gets
+  // one at a time and the last one wins, and the playhead shows the target
+  // (not the old frame's time) until it lands.
+  const seekTarget = useRef<number | null>(null);
+  function seekVideo(v: HTMLVideoElement, t: number) {
+    seekTarget.current = t;
+    setNow(t);
+    if (!v.seeking) v.currentTime = t;
+  }
   const keepPlaying = useRef(false);
   const current = clips[Math.min(picked, clips.length - 1)];
   // A full match recording, when there is one, is what plays.
@@ -112,8 +130,68 @@ export function MatchView({ runs, initialRun, game, icon, starred, onStar, onEdi
   const [roles, setRoles] = useState<TrackRole[]>([]);
   const [mixes, setMixes] = useState<MatchMixes>(loadMatchMixes);
   const [mixerReady, setMixerReady] = useState(false);
+  const [frameFor, setFrameFor] = useState<string | null>(null);
+  // A cached file can reach its first frame before the media listeners attach.
+  useEffect(() => { const v = video.current; if (source && v && v.readyState >= 2) setFrameFor(source.clip.path); }, [source?.clip.path]);
+  useEffect(() => {
+    const v = video.current;
+    if (!v || !source) return;
+    return watchVideo(v, "video");
+  }, [source?.clip.path]);
   const [mixerOpen, setMixerOpen] = useState(false);
+  // Theater: the player takes the whole window (Esc, a click beside it or the button closes it).
+  // Games that tell player kills from mob kills (Hunger) hide mob kills
+  // unless asked for; shared by the kill feed and the timeline.
+  const [showMobs, setShowMobsNow] = useState(() => localStorage.getItem("ko.showMobs") === "1");
+  const setShowMobs = (on: boolean) => { setShowMobsNow(on); localStorage.setItem("ko.showMobs", on ? "1" : "0"); };
+  const [big, setBigNow] = useState(false);
+  // Enlarging glides: the side panels slide away and the player grows into
+  // their room, while the transport and match timeline stay under it.
+  // Deliberately not skipped for prefers-reduced-motion: Windows reports it
+  // whenever "Animation effects" is off, and the user asked for this glide.
+  const bigRef = useRef(big); bigRef.current = big;
+  const setBig = (next: boolean | ((b: boolean) => boolean)) => {
+    const value = typeof next === "function" ? next(bigRef.current) : next;
+    if (value === bigRef.current) return;
+    const doc = document as Document & { startViewTransition?: (update: () => void) => unknown };
+    if (!doc.startViewTransition || document.documentElement.classList.contains("no-motion")) { setBigNow(value); return; }
+    doc.startViewTransition(() => flushSync(() => setBigNow(value)));
+  };
+  const root = useRef<HTMLElement>(null);
+  const toggleFullscreen = () => {
+    if (document.fullscreenElement) void document.exitFullscreen().catch(() => {});
+    else { setBig(true); void root.current?.requestFullscreen().catch(() => {}); }
+  };
+  useEffect(() => () => { if (document.fullscreenElement === root.current) void document.exitFullscreen().catch(() => {}); }, []);
   const mixerRef = useRef<HTMLDivElement>(null);
+  // Layout: which sections show and how big the player and side panel are;
+  // remembered across matches. Enlarged (theater) ignores it.
+  const [layout, setLayoutNow] = useState<MatchLayout>(() => {
+    try { return { ...LAYOUT_DEFAULT, ...JSON.parse(localStorage.getItem("mv.layout") ?? "{}") }; } catch { return LAYOUT_DEFAULT; }
+  });
+  const setLayout = (patch: Partial<MatchLayout>) => setLayoutNow((l) => { const n = { ...l, ...patch }; localStorage.setItem("mv.layout", JSON.stringify(n)); return n; });
+  const [layoutOpen, setLayoutOpen] = useState(false);
+  // The library sidebar lives outside this view: hide it only while a match is open.
+  useEffect(() => {
+    document.body.classList.toggle("mv-hide-nav", !layout.nav && !big);
+    return () => document.body.classList.remove("mv-hide-nav");
+  }, [layout.nav, big]);
+  const layoutRef = useRef<HTMLDivElement>(null);
+  const stageRef = useRef<HTMLDivElement>(null);
+  /** Drag a resize handle: `size` maps the pointer to a patch; double-click resets. */
+  const dragResize = (size: (e: PointerEvent, stage: DOMRect) => Partial<MatchLayout>) => (down: React.PointerEvent<HTMLElement>) => {
+    const stage = stageRef.current?.getBoundingClientRect();
+    if (!stage || down.button !== 0) return;
+    down.preventDefault();
+    const el = down.currentTarget;
+    el.setPointerCapture(down.pointerId);
+    el.classList.add("dragging");
+    const move = (e: PointerEvent) => setLayout(size(e, stage));
+    const up = () => { el.classList.remove("dragging"); el.removeEventListener("pointermove", move); el.removeEventListener("pointerup", up); el.removeEventListener("pointercancel", up); };
+    el.addEventListener("pointermove", move);
+    el.addEventListener("pointerup", up);
+    el.addEventListener("pointercancel", up);
+  };
   useEffect(() => {
     setRoles([]); setMixerReady(false);
     if (!source) return;
@@ -147,6 +225,14 @@ export function MatchView({ runs, initialRun, game, icon, starred, onStar, onEdi
     document.addEventListener("keydown", esc, true);
     return () => { document.removeEventListener("pointerdown", away); document.removeEventListener("keydown", esc, true); };
   }, [mixerOpen]);
+  useEffect(() => {
+    if (!layoutOpen) return;
+    const away = (e: PointerEvent) => { if (!layoutRef.current?.contains(e.target as Node)) setLayoutOpen(false); };
+    const esc = (e: KeyboardEvent) => { if (e.key === "Escape") { e.stopPropagation(); setLayoutOpen(false); } };
+    document.addEventListener("pointerdown", away);
+    document.addEventListener("keydown", esc, true);
+    return () => { document.removeEventListener("pointerdown", away); document.removeEventListener("keydown", esc, true); };
+  }, [layoutOpen]);
 
   useEffect(() => {
     setPicked(0);
@@ -210,18 +296,18 @@ export function MatchView({ runs, initialRun, game, icon, starred, onStar, onEdi
       setNow(t);
       const v = video.current;
       if (v && v.readyState >= 1) {
-        v.currentTime = t;
+        seekVideo(v, t);
         if (play) void v.play().catch(() => {});
       } else pendingSeek.current = t;
       return;
     }
     at += clips[index].range?.[0]??0;
     if (index === picked && video.current && video.current.readyState >= 1) {
-      video.current.currentTime = at;
+      seekVideo(video.current, at);
       if (play) void video.current.play().catch(() => {});
       return;
     }
-    if(video.current?.readyState&&clips[index].clip.path===source?.clip.path){video.current.currentTime=at;if(play)void video.current.play().catch(()=>{});}else pendingSeek.current=at;
+    if(video.current?.readyState&&clips[index].clip.path===source?.clip.path){seekVideo(video.current,at);if(play)void video.current.play().catch(()=>{});}else pendingSeek.current=at;
     setPicked(index);
     setNow(at);
   }
@@ -277,9 +363,22 @@ export function MatchView({ runs, initialRun, game, icon, starred, onStar, onEdi
     const onKey = (e: KeyboardEvent) => {
       const target = e.target instanceof Element ? e.target : document.body;
       if (document.querySelector('[aria-modal="true"]') || target.closest("input, textarea, select, [contenteditable=true]")) return;
-      if (e.key === " " && target.closest("button, a, summary, video")) return;
-      if (e.key === "Escape") { e.preventDefault(); onBack(); }
-      else if (e.key === " ") { e.preventDefault(); togglePlay(); }
+      // Space is play / pause, even on a focused sidebar row or toolbar
+      // button: pressing those again only re-seeked, so after clicking a
+      // kill the video could not be paused from the keyboard. The audio
+      // mixer keeps Space for its own buttons.
+      if (e.key === " " && target.closest(".mv-mixer-panel")) return;
+      if (e.key === "Escape") { e.preventDefault(); if (document.fullscreenElement) void document.exitFullscreen().catch(() => {}); else if (big) setBig(false); else onBack(); }
+      else if (e.key === "f" || e.key === "F") { e.preventDefault(); setBig((b) => !b); }
+      else if (e.key === " ") { e.preventDefault(); if (!e.repeat) togglePlay(); }
+      // Arrows seek 5 s (Shift: 30 s) from anywhere; a focused timeline
+      // slider keeps its own fine 0.1 s nudge (skipped above). Alt+arrow is
+      // the kill overview's jump between kills.
+      else if ((e.key === "ArrowLeft" || e.key === "ArrowRight") && !e.altKey && !e.ctrlKey && !e.metaKey) {
+        e.preventDefault();
+        const step = (e.shiftKey ? 30000 : 5000) * (e.key === "ArrowRight" ? 1 : -1);
+        seekMatch(sourceStart + (video.current?.currentTime ?? 0) * 1000 + step);
+      }
       // Round games step by round; one-game titles by clip.
       else if (e.key === "[" || e.key === "]") { e.preventDefault(); if (rounds.length) stepRound(e.key === "]" ? 1 : -1); else jump(e.key === "]" ? 1 : -1); }
     };
@@ -297,7 +396,10 @@ export function MatchView({ runs, initialRun, game, icon, starred, onStar, onEdi
   }
 
   const nowAt = sourceStart + now * 1000;
-  const title = withoutResult(run.label.split(" · ").slice(1).join(" · ") || run.label);
+  // The score shows once, in the Rounds stat, when there is one.
+  const scoreInStats = rounds.some((r) => r.result);
+  const title = withoutResult(run.label.split(" · ").slice(1).join(" · ") || run.label)
+    .split(" · ").filter((part) => !(scoreInStats && /^\d+\s*[–-]\s*\d+$/.test(part))).join(" · ");
   const champion = run.playerStats?.champion ?? undefined;
   const playerFacts = matchPlayerFacts(run.playerStats);
   // What's on screen: over a full recording, the clip the playhead is in
@@ -307,8 +409,18 @@ export function MatchView({ runs, initialRun, game, icon, starred, onStar, onEdi
   const currentRound = rounds.find((r) => nowAt >= r.start && nowAt < r.end) ?? [...rounds].reverse().find((r) => r.start <= nowAt);
   // Keep the playing round (or clip) in view in the sidebar as play moves on.
   // The kill playing now: from 3 s before it until 3 s before the next.
-  const currentKill = kills.findIndex((k, n) => nowAt >= k.at - 3000 && nowAt < (kills[n + 1]?.at ?? k.at + 8000) - 3000);
-  const sideNow = `${runIndex}:${rounds.length ? currentRound?.number : kills.length ? currentKill : activeIdx}`;
+  // The kill feed: kills (players only, unless mobs are asked for) and the
+  // deaths, assists and revives between them, in time order.
+  const split = /hunger/i.test(game) || moments.some((m) => m.kind === "player");
+  const feed = [
+    ...kills.map((k, n) => ({ at: k.at, kill: k, number: n + 1, kind: (split ? (isPlayerKill(k.at, moments) ? "player" : "mob") : "kill") as MomentKind | "mob" | "kill" }))
+      .filter((f) => !split || showMobs || f.kind === "player"),
+    ...moments.filter((m) => m.kind !== "player").map((m) => ({ at: m.at, kill: null, number: 0, kind: m.kind as MomentKind | "mob" | "kill" })),
+  ].sort((a, b) => a.at - b.at);
+  const feedPlayers = split ? kills.filter((k) => isPlayerKill(k.at, moments)).length : 0;
+  // The entry playing now: from 3 s before it until 3 s before the next.
+  const currentKill = feed.findIndex((f, n) => nowAt >= f.at - 3000 && nowAt < (feed[n + 1]?.at ?? f.at + 8000) - 3000);
+  const sideNow = `${runIndex}:${rounds.length ? currentRound?.number : feed.length ? currentKill : activeIdx}`;
   if (sideKey.current !== sideNow) {
     sideKey.current = sideNow;
     requestAnimationFrame(() => side.current?.querySelector<HTMLElement>(".current")?.scrollIntoView({ block: "nearest" }));
@@ -321,7 +433,9 @@ export function MatchView({ runs, initialRun, game, icon, starred, onStar, onEdi
   const overviewKills = kills.filter(k => !filtering || (k.highlightIndex != null ? visibleIndices.has(k.highlightIndex) : !parts.length && visibleIndices.has(k.i)));
 
   return (
-    <section className="st-session-view st-mv" aria-label={`${game} match`}>
+    <section ref={root} aria-label={`${game} match`}
+      className={`st-session-view st-mv ${big ? "theater" : (LAYOUT_PARTS.filter(([key]) => !layout[key]).map(([key]) => `hide-${key}`).join(" ") + (layout.sideW ? " sized-side" : "") + (layout.stageH ? " sized-stage" : ""))}`}
+      style={big ? undefined : { "--mv-side-w": layout.sideW ? `${layout.sideW}px` : undefined, "--mv-stage-h": layout.stageH ? `${layout.stageH}px` : undefined } as React.CSSProperties}>
       {/* One band: who you played, how it went, and the match facts. */}
       <header className="st-mv-head">
         <button className="st-ghost" onClick={onBack}><ArrowLeft size={14} /> Library</button>
@@ -369,17 +483,29 @@ export function MatchView({ runs, initialRun, game, icon, starred, onStar, onEdi
         </nav>
       )}
 
-      <div className="st-mv-stage">
-      <div className="st-mv-player">
+      <div className="st-mv-stage" ref={stageRef} onClick={(e) => { if (big && e.target === e.currentTarget) setBig(false); }}>
+      <div className="st-mv-player" title={big ? undefined : "Double-click to enlarge (f)"}>
+        <button type="button" className="mv-enlarge" aria-label={big ? "Shrink player" : "Enlarge player"} title={big ? "Shrink (Esc, f)" : "Enlarge (f)"} onClick={() => setBig((b) => !b)}>
+          {big ? <ArrowsIn size={16} weight="bold" /> : <ArrowsOut size={16} weight="bold" />}
+        </button>
+        {/* No poster attribute: it stays up until playback, and the small library
+            thumbnail stretched to the player looked blurry. The decoded first
+            frame shows instead; until then, a soft blurred backdrop. */}
+        {source.thumb && frameFor !== source.clip.path && <img className="mv-poster" src={convertFileSrc(source.thumb)} alt="" aria-hidden="true" />}
         <video
           ref={video}
           key={source.clip.path}
           src={convertFileSrc(source.clip.path)}
-          poster={source.thumb ? convertFileSrc(source.thumb) : undefined}
           preload="auto"
+          onLoadedData={() => setFrameFor(source.clip.path)}
+          onCanPlay={() => setFrameFor(source.clip.path)}
           aria-label={`Playing ${full ? "the full match" : current.title}`}
           onClick={togglePlay}
+          onDoubleClick={() => setBig((b) => !b)}
           onLoadedMetadata={(e) => {
+            seekTarget.current = null;
+            // The mixer needs the audio-track API (each track soloed on its own element).
+            setMixerReady((tracksOf(e.currentTarget)?.length ?? 0) > 1);
             if(pendingSeek.current===null&&source.range)e.currentTarget.currentTime=source.range[0];
             if (pendingSeek.current !== null) {
               e.currentTarget.currentTime = pendingSeek.current;
@@ -387,7 +513,13 @@ export function MatchView({ runs, initialRun, game, icon, starred, onStar, onEdi
             }
             if (keepPlaying.current) void e.currentTarget.play().catch(() => {});
           }}
-          onTimeUpdate={(e) => {const v=e.currentTarget;setNow(v.currentTime);if(!full&&source.range&&v.currentTime>=source.range[1]){if(picked<clips.length-1)choose(picked+1,0,true);else v.pause();}}}
+          onSeeked={(e) => {
+            const v = e.currentTarget; const target = seekTarget.current;
+            if (target !== null && Math.abs(v.currentTime - target) > 0.25) v.currentTime = target;
+            else { seekTarget.current = null; setNow(v.currentTime); }
+          }}
+          onError={(e) => playerLog("video", `error ${e.currentTarget.error?.code}: ${e.currentTarget.error?.message ?? ""}`)}
+          onTimeUpdate={(e) => {const v=e.currentTarget;if(v.seeking)return;seekTarget.current=null;setNow(v.currentTime);if(!full&&source.range&&v.currentTime>=source.range[1]){if(picked<clips.length-1)choose(picked+1,0,true);else v.pause();}}}
           onPlay={() => setPlaying(true)}
           onPause={() => setPlaying(false)}
           onEnded={() => {
@@ -395,11 +527,15 @@ export function MatchView({ runs, initialRun, game, icon, starred, onStar, onEdi
             if (!full && picked < clips.length - 1) choose(picked + 1, 0, true);
           }}
         />
-        {roles.length > 1 && <TrackAudio key={source.clip.path} video={video} path={source.clip.path} tracks={roles.length} keep={keep} gain={gain} onReady={() => setMixerReady(true)} />}
+        {/* The video plays its default track (the mix) itself; separate elements only for any other mix. */}
+        {roles.length > 1 && mixerReady && !(keep.size === 1 && keep.has(0) && (gain[0] ?? 1) >= 1) && <TrackAudio key={source.clip.path} video={video} path={source.clip.path} keep={keep} gain={gain} />}
       </div>
 
       {/* Beside the video: rounds for round games, otherwise the kill feed
           (or the clips, when no kills were marked). */}
+      {!big && layout.side && <div className="mv-resize mv-resize-x" role="separator" aria-orientation="vertical" aria-label="Resize kill feed" title="Drag to resize · double-click to reset"
+        onPointerDown={dragResize((e, st) => ({ sideW: Math.round(Math.max(220, Math.min(st.width - 320, st.right - e.clientX))) }))}
+        onDoubleClick={() => setLayout({ sideW: undefined })} />}
       <aside className="mv-side" ref={side} aria-label={rounds.length ? "Rounds" : kills.length ? "Kills" : "Clips"}>
         {rounds.length > 0 ? (
           <>
@@ -420,24 +556,43 @@ export function MatchView({ runs, initialRun, game, icon, starred, onStar, onEdi
                 </button>
               );
             })}
+            <div className="mv-round-sum">
+              <div className="mv-round-pips" aria-hidden="true">
+                {rounds.map((r) => <span key={r.number} className={`${r.result ?? ""} ${currentRound?.number === r.number ? "current" : ""}`} title={`Round ${r.number}${r.result ? `: ${RESULT[r.result]}` : ""}`} />)}
+              </div>
+              <span>
+                {rounds.some((r) => r.result)
+                  ? `${rounds.filter((r) => r.result === "won").length} won · ${rounds.filter((r) => r.result === "lost").length} lost`
+                  : `${rounds.length} rounds`}
+                {kills.length > 0 && ` · ${kills.length} ${kills.length === 1 ? "kill" : "kills"}`}
+              </span>
+            </div>
           </>
-        ) : kills.length > 0 ? (
+        ) : kills.length > 0 || moments.length > 0 ? (
           <>
             <div className="mv-side-head">
               <span>Kill feed</span>
-              <span className="mono">{kills.length}</span>
+              {split ? (
+                <span className="mv-feed-filter" role="group" aria-label="Which kills to show">
+                  <button type="button" aria-pressed={!showMobs} onClick={() => setShowMobs(false)}>Players <small>{feedPlayers}</small></button>
+                  <button type="button" aria-pressed={showMobs} onClick={() => setShowMobs(true)}>All <small>{kills.length}</small></button>
+                </span>
+              ) : <span className="mono">{kills.length}</span>}
             </div>
-            {kills.map((k, n) => {
-              const index = k.highlightIndex ?? k.i;
-              const owner = clips[index];
+            {split && !showMobs && feedPlayers === 0 && <p className="mv-feed-empty">No player kills this match. <button type="button" onClick={() => setShowMobs(true)}>Show mob kills</button></p>}
+            {feed.map((f, n) => {
               const isCurrent = n === currentKill;
+              const k = f.kill;
+              const index = k ? k.highlightIndex ?? k.i : -1;
+              const owner = k ? clips[index] : null;
+              const label = k ? (f.kind === "player" ? "Player kill" : f.kind === "mob" ? "Mob kill" : "Kill") : MOMENT_NAMES[f.kind as MomentKind];
               return (
-                <button key={`${k.at}-${n}`} type="button" className={`mv-kill-row ${isCurrent ? "current" : ""}`} aria-current={isCurrent ? "true" : undefined}
-                  onClick={() => { const offset = (k.at - owner.start) / 1000 - 3; choose(index, full ? offset : Math.max(0, offset), playing); }}>
-                  <span className="mono mv-kill-time">{gameClock(k.at)}</span>
-                  <Crosshair size={12} weight="bold" className="mv-kill-mark" />
-                  <span className="mv-kill-text">Kill {n + 1}</span>
-                  {k.highlightIndex != null && owner !== full && <span className="mv-kill-clip"><FilmStrip size={12} />{owner.title.split(" · ").slice(1).join(" · ") || owner.title}</span>}
+                <button key={`${f.kind}-${f.at}-${n}`} type="button" className={`mv-kill-row ${f.kind} ${isCurrent ? "current" : ""}`} aria-current={isCurrent ? "true" : undefined}
+                  onClick={() => { if (k && owner) { const offset = (k.at - owner.start) / 1000 - 3; choose(index, full ? offset : Math.max(0, offset), playing); } else seekMatch(f.at - 3000); }}>
+                  <span className="mono mv-kill-time">{gameClock(f.at)}</span>
+                  {k ? (f.kind === "player" ? <User size={12} weight="bold" className="mv-kill-mark" /> : <Crosshair size={12} weight="bold" className="mv-kill-mark" />) : <span className="mv-kill-mark"><MomentIcon kind={f.kind as MomentKind} size={12} /></span>}
+                  <span className="mv-kill-text">{label}{k ? ` ${f.number}` : ""}</span>
+                  {k && k.highlightIndex != null && owner && owner !== full && <span className="mv-kill-clip"><FilmStrip size={12} />{owner.title.split(" · ").slice(1).join(" · ") || owner.title}</span>}
                 </button>
               );
             })}
@@ -458,6 +613,9 @@ export function MatchView({ runs, initialRun, game, icon, starred, onStar, onEdi
         )}
       </aside>
       </div>
+      {!big && <div className="mv-resize mv-resize-y" role="separator" aria-orientation="horizontal" aria-label="Resize player" title="Drag to resize · double-click to reset"
+        onPointerDown={dragResize((e, st) => ({ stageH: Math.round(Math.max(180, Math.min(window.innerHeight - 120, e.clientY - st.top))) }))}
+        onDoubleClick={() => setLayout({ stageH: undefined })} />}
 
       {/* Same toolbar as the editor: clock, what's playing, transport, actions. */}
       <div className="tx-bar st-mv-bar">
@@ -510,10 +668,32 @@ export function MatchView({ runs, initialRun, game, icon, starred, onStar, onEdi
         {rounds.length > 0 && (
           <div className="mv-round-step" role="group" aria-label="Rounds">
             <button type="button" className="tx-btn" aria-label="Previous round" title="Previous round ([)" onClick={() => stepRound(-1)}><CaretLeft size={13} weight="bold" /></button>
-            <span className="mono">{currentRound ? `Round ${currentRound.number}` : "Round –"}<small> of {rounds[rounds.length - 1].number}</small></span>
+            <span className="mono">{currentRound ? <>Round {currentRound.number}<small> of {rounds[rounds.length - 1].number}</small></> : `${rounds.length} rounds`}</span>
             <button type="button" className="tx-btn" aria-label="Next round" title="Next round (])" onClick={() => stepRound(1)}><CaretRight size={13} weight="bold" /></button>
           </div>
         )}
+        {!big && (
+          <div className="mv-layout" ref={layoutRef}>
+            <button type="button" className="tx-btn" aria-label="Layout" aria-expanded={layoutOpen} aria-haspopup="dialog" title="Layout: show or hide sections" onClick={() => setLayoutOpen((o) => !o)}><Layout size={14} /></button>
+            {layoutOpen && (
+              <div className="mv-layout-panel" role="dialog" aria-label="Layout">
+                <div className="mv-mixer-head"><span>Show</span></div>
+                {LAYOUT_PARTS.map(([key, label]) => (
+                  <label key={key} className="mv-layout-row">
+                    <input type="checkbox" checked={layout[key]} onChange={(e) => setLayout({ [key]: e.target.checked })} />
+                    <span>{label}</span>
+                  </label>
+                ))}
+                <button type="button" className="mv-layout-reset" onClick={() => { setLayoutNow(LAYOUT_DEFAULT); localStorage.removeItem("mv.layout"); }}>Reset layout</button>
+                <p className="mv-mixer-note">Drag the edges of the player and side panel to resize them.</p>
+              </div>
+            )}
+          </div>
+        )}
+        <button type="button" className="tx-toggle" aria-pressed={big} title={big ? "Back to the match view (Esc, f)" : "Enlarge the player (f, double-click)"} onClick={() => setBig((b) => !b)}>
+          {big ? <ArrowsIn size={13} /> : <ArrowsOut size={13} />} {big ? "Shrink" : "Enlarge"}
+        </button>
+        {big && <button type="button" className="tx-btn" aria-label="Fullscreen" title="Fullscreen" onClick={toggleFullscreen}><CornersOut size={14} /></button>}
         <button type="button" className="tx-toggle" aria-pressed={starred(active.clip.path)} onClick={() => onStar(active.clip)}>
           <Star size={13} weight={starred(active.clip.path) ? "fill" : "regular"} /> {starred(active.clip.path) ? "Starred" : "Star"}
         </button>
@@ -521,17 +701,21 @@ export function MatchView({ runs, initialRun, game, icon, starred, onStar, onEdi
       </div>
 
       <KillOverview key={`overview-${run.key}`} clips={clips} events={overviewKills} allCount={kills.length}
-        start={span.start} end={span.end} zero={zero} moments={moments} nowAt={nowAt} activeIndex={activeIdx} visibleIndices={visibleIndices} rounds={rounds}
+        start={span.start} end={span.end} zero={zero} moments={moments} versus={split} showMobs={showMobs} onShowMobs={setShowMobs} nowAt={nowAt} activeIndex={activeIdx} visibleIndices={visibleIndices} rounds={rounds}
         onChoose={event => {
           const index = event.highlightIndex ?? event.i;
           const offset = (event.at - clips[index].start) / 1000 - 3;
           choose(index, full ? offset : Math.max(0, offset), playing);
         }} onSeek={seekMatch} />
-      <div className="curation-toolbar">{hidden.length>0&&<button className="st-ghost" onClick={restore}>Restore {hidden.length} dismissed highlights</button>}<button className="st-ghost" disabled={parts.length<2||!onMontage} onClick={()=>onMontage?.(parts.map(p=>p.c))}>Queue montage of {parts.length} highlights</button>{curationError&&<p role="alert">{curationError}</p>}</div>
+      {curationError&&<p className="curation-error" role="alert">{curationError}</p>}
       <HighlightStrip onDismiss={c=>saveDecision({...decisions,[highlightKey(c)]:{...decisions[highlightKey(c)],dismissed:true}})} onAdjust={(c,range)=>saveDecision({...decisions,[highlightKey(c)]:{...decisions[highlightKey(c)],range}})} sourceDuration={c=>{const source=rawClips.find(p=>p.full&&p.clip.path===c.clip.path);return source?(source.end-source.start)/1000:(rawClips.find(p=>highlightKey(p)===highlightKey(c))!.end-rawClips.find(p=>highlightKey(p)===highlightKey(c))!.start)/1000;}} key={run.key} clips={browsable}
         activeIndex={activeIdx} nowAt={nowAt} markers={markers}
         search={highlightSearch} multikillsOnly={multikillsOnly} onSearchChange={setHighlightSearch} onMultikillsOnlyChange={setMultikillsOnly}
         timeLabel={(ms) => run.clockStart ? `${gameClock(ms)} in game` : clock(ms)}
+        actions={<>
+          {hidden.length>0&&<button type="button" onClick={restore}>Restore {hidden.length} dismissed</button>}
+          {onMontage&&parts.length>=2&&<button type="button" title={`Queue a montage of ${parts.length} highlights`} onClick={()=>onMontage(parts.map(p=>p.c))}><FilmStrip size={13} /> Montage</button>}
+        </>}
         onChoose={(index, at = 0) => choose(index, at, true)} />
     </section>
   );
