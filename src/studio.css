@@ -1235,6 +1235,7 @@ input, textarea { caret-color: var(--st-accent); }
 .ko-legend small { color: var(--st-muted); font-variant-numeric: tabular-nums; }
 .ko-legend .death svg { color: #f08a7a; }
 .ko-legend .assist svg { color: #9db8f0; }
+.ko-legend .revive svg { color: #7fd69a; }
 .ko button { display: inline-flex; justify-content: center; align-items: center; gap: 4px; min-height: 25px; padding: 3px 6px; border: 1px solid transparent; border-radius: 4px; background: transparent; color: var(--st-text-2); font: inherit; font-size: 11px; cursor: pointer; }
 .ko button:hover:not(:disabled) { background: #25252a; color: var(--st-text); }
 .ko button:disabled { opacity: 0.4; cursor: default; }
@@ -1254,10 +1255,11 @@ input, textarea { caret-color: var(--st-accent); }
 .ko-ranges > span { position: absolute; height: 4px; background: #8e9a9d; opacity: 0.8; }
 .ko-ranges > span.active { background: var(--st-accent); opacity: 1; }
 .ko-round { position: absolute; top: 26px; bottom: 1px; border-left: 1px solid #5c5c66; pointer-events: none; }
-/* Deaths and assists: a lane of small marks between the kill pins and the bar. */
+/* Deaths, assists and revives: a lane of small marks between the kill pins and the bar. */
 .ko .ko-moment { position: absolute; top: 28px; z-index: 2; translate: -50% 0; width: 18px; min-height: 0; height: 18px; padding: 0; border-radius: 4px; background: #18181c; }
 .ko .ko-moment.death { color: #f08a7a; }
 .ko .ko-moment.assist { color: #9db8f0; }
+.ko .ko-moment.revive { color: #7fd69a; }
 .ko .ko-moment:hover { background: #25252a; color: var(--st-text); }
 .ko-ticks { position: absolute; left: 0; right: 0; bottom: 0; height: 5px; pointer-events: none; }
 .ko-ticks > span { position: absolute; bottom: 0; width: 1px; height: 5px; background: #4a4a52; }

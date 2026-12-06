@@ -206,7 +206,7 @@ impl Tracker {
 
 // ---- Screen capture (DXGI Desktop Duplication) --------------------------
 
-mod capture {
+pub(crate) mod capture {
     use windows::core::Interface;
     use windows::Win32::Foundation::{HMODULE, RECT};
     use windows::Win32::Graphics::Direct3D::D3D_DRIVER_TYPE_UNKNOWN;
@@ -229,7 +229,7 @@ mod capture {
         device: ID3D11Device,
         ctx: ID3D11DeviceContext,
         dup: IDXGIOutputDuplication,
-        staging: Option<(ID3D11Texture2D, u32)>,
+        staging: Option<(ID3D11Texture2D, u32, u32)>,
     }
 
     pub enum Grab {
@@ -294,6 +294,12 @@ mod capture {
         /// BGRA pixels of the `side`×`side` square at (x, y), in output
         /// coordinates, from the newest desktop frame.
         pub fn grab(&mut self, x: u32, y: u32, side: u32) -> Grab {
+            self.grab_rect(x, y, side, side)
+        }
+
+        /// BGRA pixels of the `w`×`h` rectangle at (x, y), in output
+        /// coordinates, from the newest desktop frame.
+        pub fn grab_rect(&mut self, x: u32, y: u32, w: u32, h: u32) -> Grab {
             unsafe {
                 let mut info = DXGI_OUTDUPL_FRAME_INFO::default();
                 let mut resource: Option<IDXGIResource> = None;
@@ -304,7 +310,7 @@ mod capture {
                 }
                 let pixels = resource
                     .and_then(|r| r.cast::<ID3D11Texture2D>().ok())
-                    .and_then(|frame| self.copy_region(&frame, x, y, side));
+                    .and_then(|frame| self.copy_region(&frame, x, y, w, h));
                 let _ = self.dup.ReleaseFrame();
                 match pixels {
                     Some(p) => Grab::Frame(p),
@@ -313,11 +319,11 @@ mod capture {
             }
         }
 
-        unsafe fn copy_region(&mut self, frame: &ID3D11Texture2D, x: u32, y: u32, side: u32) -> Option<Vec<u8>> {
-            if self.staging.as_ref().is_none_or(|(_, s)| *s != side) {
+        unsafe fn copy_region(&mut self, frame: &ID3D11Texture2D, x: u32, y: u32, w: u32, h: u32) -> Option<Vec<u8>> {
+            if self.staging.as_ref().is_none_or(|(_, sw, sh)| (*sw, *sh) != (w, h)) {
                 let desc = D3D11_TEXTURE2D_DESC {
-                    Width: side,
-                    Height: side,
+                    Width: w,
+                    Height: h,
                     MipLevels: 1,
                     ArraySize: 1,
                     Format: DXGI_FORMAT_B8G8R8A8_UNORM,
@@ -329,16 +335,16 @@ mod capture {
                 };
                 let mut tex = None;
                 self.device.CreateTexture2D(&desc, None, Some(&mut tex)).ok()?;
-                self.staging = Some((tex?, side));
+                self.staging = Some((tex?, w, h));
             }
-            let (staging, _) = self.staging.as_ref()?;
-            let region = D3D11_BOX { left: x, top: y, front: 0, right: x + side, bottom: y + side, back: 1 };
+            let (staging, _, _) = self.staging.as_ref()?;
+            let region = D3D11_BOX { left: x, top: y, front: 0, right: x + w, bottom: y + h, back: 1 };
             self.ctx.CopySubresourceRegion(staging, 0, 0, 0, 0, frame, 0, Some(&region));
             let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
             self.ctx.Map(staging, 0, D3D11_MAP_READ, 0, Some(&mut mapped)).ok()?;
-            let row = side as usize * 4;
-            let mut out = Vec::with_capacity(row * side as usize);
-            for line in 0..side as usize {
+            let row = w as usize * 4;
+            let mut out = Vec::with_capacity(row * h as usize);
+            for line in 0..h as usize {
                 let src = (mapped.pData as *const u8).add(line * mapped.RowPitch as usize);
                 out.extend_from_slice(std::slice::from_raw_parts(src, row));
             }

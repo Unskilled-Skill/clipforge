@@ -30,6 +30,9 @@ pub struct PlayerStats {
     pub deaths_at: Vec<f64>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub assists_at: Vec<f64>,
+    /// When the player was revived (Hunger's post-game chronology).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub revives_at: Vec<f64>,
 }
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct MatchInfo {

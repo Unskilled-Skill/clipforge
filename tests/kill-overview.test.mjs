@@ -59,3 +59,17 @@ test('clock ticks land on whole minutes of the game clock and never crowd', () =
   // Zoomed into 60 s: ticks every 10 s.
   assert.equal(clockTicks(0, 60_000, 0, 1000)[1], 10_000);
 });
+
+test('match moments put each match on its own clock', async () => {
+  const { matchMoments } = await import('../src/kill-overview.ts');
+  const moments = matchMoments([
+    { clock_start: 1000, player_stats: { deaths_at: [30], revives_at: [50] } },
+    { clock_start: null, player_stats: { deaths_at: [5] } },
+    { clock_start: 2000, player_stats: { deaths_at: [10], assists_at: [1] } },
+    { clock_start: 3000, player_stats: null },
+  ]);
+  assert.deepEqual(moments, [
+    { at: 1030000, kind: 'death' }, { at: 1050000, kind: 'revive' },
+    { at: 2001000, kind: 'assist' }, { at: 2010000, kind: 'death' },
+  ]);
+});

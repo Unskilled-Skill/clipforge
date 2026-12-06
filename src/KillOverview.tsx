@@ -1,8 +1,14 @@
 import { useEffect, useRef, useState } from "react";
-import { CaretLeft, CaretRight, Crosshair, FilmStrip, Handshake, Minus, Plus, Skull } from "@phosphor-icons/react";
+import { CaretLeft, CaretRight, Crosshair, FilmStrip, Handshake, Heartbeat, Minus, Plus, Skull } from "@phosphor-icons/react";
 import type { MatchClip } from "./MatchView";
-import { adjacentKill, clockTicks, clusterKills, zoomWindow, type KillEvent } from "./kill-overview";
+import { adjacentKill, clockTicks, clusterKills, zoomWindow, type KillEvent, type MomentKind } from "./kill-overview";
 import { convertFileSrc, invoke } from "./tauri-shim";
+
+const MOMENT_KINDS: MomentKind[] = ["death", "assist", "revive"];
+const MOMENT_NAMES: Record<MomentKind, string> = { death: "Death", assist: "Assist", revive: "Revive" };
+function MomentIcon({ kind, size }: { kind: MomentKind; size: number }) {
+  return kind === "death" ? <Skull size={size} weight="bold" /> : kind === "assist" ? <Handshake size={size} weight="bold" /> : <Heartbeat size={size} weight="bold" />;
+}
 
 const time = (ms: number) => (ms = Math.max(0, ms), `${Math.floor(ms / 60_000)}:${String(Math.floor(ms / 1000) % 60).padStart(2, "0")}`);
 const reels = new Map<string, Promise<{ path: string; frames: number }>>();
@@ -35,8 +41,8 @@ export function KillOverview({ clips, events, allCount, start, end, zero = start
   clips: MatchClip[]; events: KillEvent[]; allCount: number; start: number; end: number;
   /** When the game's clock read 0:00; times and ticks count from here. */
   zero?: number;
-  /** Our deaths and assists, where the game reports them (League). */
-  moments?: { at: number; kind: "death" | "assist" }[];
+  /** Our deaths and assists (League), downs and revives (Hunger), where the game reports them. */
+  moments?: { at: number; kind: MomentKind }[];
   nowAt: number; activeIndex: number;
   visibleIndices: Set<number>; rounds: { start: number; end: number; number: number }[];
   onChoose: (event: KillEvent) => void; onSeek: (at: number) => void;
@@ -59,8 +65,7 @@ export function KillOverview({ clips, events, allCount, start, end, zero = start
   const zoomed = length < end - start - 1;
   const pct = (at: number) => (at - view.start) / Math.max(1, length) * 100;
   const ticks = clockTicks(view.start, view.end, zero, width);
-  const deaths = moments.filter(m => m.kind === "death").length;
-  const assists = moments.length - deaths;
+  const counts = MOMENT_KINDS.map(kind => ({ kind, count: moments.filter(m => m.kind === kind).length })).filter(k => k.count > 0);
 
   useEffect(() => {
     const el = track.current;
@@ -122,7 +127,7 @@ export function KillOverview({ clips, events, allCount, start, end, zero = start
         <button type="button" disabled={!previous} onClick={() => previous && choose(previous)} title="Previous kill (Alt+Left)" aria-label="Previous kill"><CaretLeft size={13} /> Previous</button>
         <button type="button" disabled={!next} onClick={() => next && choose(next)} title="Next kill (Alt+Right)" aria-label="Next kill">Next <CaretRight size={13} /></button>
       </div>
-      {moments.length > 0 && <span className="ko-legend"><span className="death"><Skull size={12} weight="bold" /> Deaths <small>{deaths}</small></span><span className="assist"><Handshake size={12} weight="bold" /> Assists <small>{assists}</small></span></span>}
+      {moments.length > 0 && <span className="ko-legend">{counts.map(({ kind, count }) => <span key={kind} className={kind}><MomentIcon kind={kind} size={12} /> {MOMENT_NAMES[kind]}s <small>{count}</small></span>)}</span>}
       <small className="ko-hint">{allCount === 0 ? "No kill markers recorded" : events.length === 0 ? "No kills match the filters" : "Click a kill to jump · shaded ranges are saved highlights"}</small>
       <div className="ko-zoom">
         {zoomed && <><button type="button" onClick={() => pan(-1)} disabled={view.start <= start} aria-label="Earlier in match"><CaretLeft size={13} /></button><button type="button" onClick={() => pan(1)} disabled={view.end >= end} aria-label="Later in match"><CaretRight size={13} /></button></>}
@@ -159,10 +164,10 @@ export function KillOverview({ clips, events, allCount, start, end, zero = start
         </button>;
       })}
       {moments.filter(m => m.at >= view.start && m.at <= view.end).map((m, n) => {
-        const label = `${m.kind === "death" ? "Death" : "Assist"} at ${time(m.at - zero)}`;
+        const label = `${MOMENT_NAMES[m.kind]} at ${time(m.at - zero)}`;
         return <button key={`${m.kind}-${m.at}-${n}`} type="button" className={`ko-moment ${m.kind}`} style={{ left: pct(m.at) / 100 * width }}
           title={label} aria-label={`Jump to ${label.toLowerCase()}`} onClick={() => { setSelected(null); onSeek(Math.max(start, m.at - 3000)); }}>
-          {m.kind === "death" ? <Skull size={11} weight="bold" /> : <Handshake size={11} weight="bold" />}
+          <MomentIcon kind={m.kind} size={11} />
         </button>;
       })}
       {preview && !openGroup && <div className="ko-preview" role="tooltip" style={{ left: Math.max(104, Math.min(width - 104, preview.x)) }}>

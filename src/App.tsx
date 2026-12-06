@@ -57,6 +57,7 @@ import {
 } from "@phosphor-icons/react";
 import { AppPickerModal, Modal, OnboardingModal, SettingsPage, VcPickerModal, voiceAppsOf } from "./panels";
 import { keepTrack, streamsForIds, trackLabels, withoutOverlaps, type TrackRole } from "./audio-tracks";
+import { matchMoments } from "./kill-overview";
 import { TimelineController } from "./timeline/controller";
 import { Filmstrip, KillMarkers, Ruler } from "./timeline/parts";
 import type {
@@ -1898,6 +1899,11 @@ function App() {
           // Any file of the match may carry the clock (a clip saved live, the recording after repair).
           const s = g.items.map(({ c }) => recordingMetadata[c.path]).find((m) => m?.matches.length === 1 && m.matches[0].info.clock_start)?.matches[0].info.clock_start;
           return s ? s * 1000 : undefined;
+        })(),
+        moments: (() => {
+          // A session recording with several matches: each on its own clock.
+          const several = g.items.map(({ c }) => recordingMetadata[c.path]).find((m) => (m?.matches.length ?? 0) > 1);
+          return several ? matchMoments(several.matches.map((m) => m.info)) : undefined;
         })(),
         clips: (() => {
           const source = g.items.find(({ c }) => isSession(c.name) || recordingMetadata[c.path]?.is_session)?.c;

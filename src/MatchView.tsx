@@ -11,7 +11,7 @@ import { HighlightStrip } from "./HighlightStrip";
 import { matchPlayerFacts, withoutResult } from "./match-presentation";
 import { ChampionIcon } from "./champion-icon";
 import { matchesHighlightSearch } from "./clip-presentation";
-import { killEvents, playingHighlightIndex, alignGeneratedHighlights } from "./kill-overview";
+import { killEvents, matchMoments, playingHighlightIndex, alignGeneratedHighlights, type Moment } from "./kill-overview";
 import { KillOverview } from "./KillOverview";
 import { TrackAudio } from "./TrackAudio";
 import { mixStreams, setHeard, trackLabels, type RoleMix, type TrackRole } from "./audio-tracks";
@@ -43,6 +43,9 @@ export type MatchRun = {
   playerStats?: PlayerStats | null;
   /** When the game's own clock read 0:00 (ms), for games with one (League). */
   clockStart?: number;
+  /** Deaths, assists and revives of a recording holding several matches,
+   * each placed on its own clock (Hunger sessions). */
+  moments?: Moment[];
   clips: MatchClip[];
 };
 
@@ -194,11 +197,8 @@ export function MatchView({ runs, initialRun, game, icon, starred, onStar, onEdi
   // game. Others count minutes from the first clip.
   const zero = run?.clockStart ?? span.start;
   const gameClock = (ms: number) => mmss(Math.max(0, (ms - zero) / 1000));
-  // Deaths and assists come on the game's clock; without one they can't be placed.
-  const moments = run?.clockStart == null ? [] : [
-    ...(run.playerStats?.deaths_at ?? []).map((t) => ({ at: zero + t * 1000, kind: "death" as const })),
-    ...(run.playerStats?.assists_at ?? []).map((t) => ({ at: zero + t * 1000, kind: "assist" as const })),
-  ].sort((a, b) => a.at - b.at);
+  // Deaths, assists and revives come on the game's clock; without one they can't be placed.
+  const moments = run?.moments ?? (run?.clockStart == null ? [] : matchMoments([{ clock_start: run.clockStart / 1000, player_stats: run.playerStats }]));
 
   function choose(index: number, at = 0, play = false) {
     if (!clips[index]) return;

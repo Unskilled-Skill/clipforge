@@ -49,8 +49,9 @@ pub async fn tick(app: &AppHandle, settings: &crate::clips::Settings, game: Opti
     let active = ENGINE.session_active();
     let free = crate::clips::disk_free(settings.clips_dir.clone()).ok();
     // Every game is recorded whole (when the drive has room; otherwise
-    // kills are clipped live from the replay buffer instead).
-    let want = buffer_active && game.is_some();
+    // kills are clipped live from the replay buffer instead), except where
+    // a match can be told from the menus: Hunger records each expedition.
+    let want = buffer_active && game.is_some_and(crate::hunger::wants_recording);
 
     let changed_game = STARTED.lock().unwrap().as_ref().is_some_and(|(_, previous)| Some(previous.as_str()) != game);
     if active && (!want || changed_game) {
@@ -84,6 +85,8 @@ pub async fn tick(app: &AppHandle, settings: &crate::clips::Settings, game: Opti
                                 // Re-muxing ends well after the game: stamp when the recording does.
                                 let started_wall = std::time::SystemTime::now() - start.elapsed();
                                 crate::clips::set_footage_end(&done, started_wall + Duration::from_secs_f64(duration));
+                                // Hunger: kills from the post-game chronology, once it is read.
+                                crate::hunger::session_saved(&app, &done, &game, start, duration);
                             }
                         }
                         // After the match info is written: each highlight gets its slice.

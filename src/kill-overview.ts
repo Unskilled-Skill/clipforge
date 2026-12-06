@@ -1,5 +1,18 @@
 import type { MatchClip } from "./MatchView";
 import { recordingSessionKey } from "./library-groups.ts";
+import type { PlayerStats } from "./types";
+
+export type MomentKind = "death" | "assist" | "revive";
+export type Moment = { at: number; kind: MomentKind };
+/** Deaths, assists and revives of every match that has a game clock
+ * (`clock_start`, Unix seconds), as wall-clock ms, in order. */
+export function matchMoments(matches: { clock_start?: number | null; player_stats?: PlayerStats | null }[]): Moment[] {
+  return matches.flatMap(({ clock_start, player_stats: p }) => clock_start == null || !p ? [] : [
+    ...(p.deaths_at ?? []).map((t) => ({ at: (clock_start + t) * 1000, kind: "death" as const })),
+    ...(p.assists_at ?? []).map((t) => ({ at: (clock_start + t) * 1000, kind: "assist" as const })),
+    ...(p.revives_at ?? []).map((t) => ({ at: (clock_start + t) * 1000, kind: "revive" as const })),
+  ]).sort((a, b) => a.at - b.at);
+}
 
 /** Older generated clips were stamped at save time. Recover their source
  * positions only when the complete ordered bookmark sequence agrees. */

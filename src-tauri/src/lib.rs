@@ -8,6 +8,8 @@ mod gameicons;
 mod audiodevices;
 mod screenkills;
 mod highlights;
+mod hunger;
+mod chronology;
 mod session;
 mod valmatch;
 mod matchdata;
@@ -403,6 +405,7 @@ pub fn run() {
                 });
             }
             screenkills::run(app.handle().clone());
+            hunger::run(app.handle().clone());
 
             // Silent self-update from GitHub Releases. Checks shortly after
             // launch and then every 30 minutes — a failed check (offline at
