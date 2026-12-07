@@ -290,8 +290,10 @@ impl Gate {
 }
 
 static GATE: Mutex<Gate> = Mutex::new(Gate::new());
-/// The detector thread is sampling Hunger (else: fall back to recording).
-static WATCHING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// The detector thread runs (else: fall back to recording). Set when the
+/// thread starts, not on its first look at Hunger: in between, a session
+/// started by the replay buffer would record ~3 s of menu (seen live).
+static DETECTOR: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 /// Session gate for `game`: other games always record; Hunger records
 /// only during expeditions, or whole when detection can't work.
@@ -299,7 +301,7 @@ pub fn wants_recording(game: &str) -> bool {
     if !ENABLED || !game.eq_ignore_ascii_case(HUNGER_EXE) {
         return true;
     }
-    if !WATCHING.load(std::sync::atomic::Ordering::Relaxed) {
+    if !DETECTOR.load(std::sync::atomic::Ordering::Relaxed) {
         return true;
     }
     GATE.lock().map(|g| g.wants_recording()).unwrap_or(true)
@@ -474,6 +476,7 @@ fn hunger_client() -> Option<(windows::Win32::Graphics::Gdi::HMONITOR, i32, i32,
 /// While Hunger runs, look at the screen twice a second and keep `GATE` up to
 /// date; session.rs asks `wants_recording`.
 pub fn run(app: AppHandle) {
+    DETECTOR.store(true, std::sync::atomic::Ordering::Relaxed);
     std::thread::spawn(move || {
         use crate::screenkills::capture::{Capture, Grab};
         let mut capture: Option<Capture> = None;
@@ -491,7 +494,6 @@ pub fn run(app: AppHandle) {
                     running = false;
                     capture = None;
                     *GATE.lock().unwrap() = Gate::new();
-                    WATCHING.store(false, std::sync::atomic::Ordering::Relaxed);
                     last = None;
                 }
                 finish_post(&app, post.take());
@@ -500,7 +502,6 @@ pub fn run(app: AppHandle) {
             if !running {
                 running = true;
                 *GATE.lock().unwrap() = Gate::new();
-                WATCHING.store(true, std::sync::atomic::Ordering::Relaxed);
                 crate::logs::line("hunger: watching for expedition loading screens");
             }
             let Some((monitor, cx, cy, w, h)) = hunger_client() else {
