@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { CaretLeft, CaretRight, Crosshair, FilmStrip, Handshake, Heartbeat, Minus, Plus, Skull, User } from "@phosphor-icons/react";
 import type { MatchClip } from "./MatchView";
-import { adjacentKill, clockTicks, clusterKills, isPlayerKill, zoomWindow, type KillEvent, type MomentKind } from "./kill-overview";
+import { adjacentKill, clockTicks, clusterKills, isPlayerKill, markCounts, visibleMoments, zoomWindow, type KillEvent, type MarkKind, type MomentKind } from "./kill-overview";
 import { convertFileSrc, invoke } from "./tauri-shim";
 
 export const MOMENT_NAMES: Record<MomentKind, string> = { death: "Death", assist: "Assist", revive: "Revive", player: "Player kill" };
@@ -36,7 +36,7 @@ function PreviewFrame({ clip, at }: { clip: MatchClip; at: number }) {
   return <span className="ko-preview-empty"><FilmStrip size={24} /></span>;
 }
 
-export function KillOverview({ clips, events: allEvents, allCount, start, end, zero = start, moments = [], versus = false, showMobs = false, onShowMobs, nowAt, activeIndex, visibleIndices, rounds, onChoose, onSeek }: {
+export function KillOverview({ clips, events: allEvents, allCount, start, end, zero = start, moments = [], versus = false, showMobs = false, onShowMobs, hiddenMarks = new Set(), onToggleMark, nowAt, activeIndex, visibleIndices, rounds, onChoose, onSeek }: {
   clips: MatchClip[]; events: KillEvent[]; allCount: number; start: number; end: number;
   /** When the game's clock read 0:00; times and ticks count from here. */
   zero?: number;
@@ -47,6 +47,9 @@ export function KillOverview({ clips, events: allEvents, allCount, start, end, z
   /** Mob kills shown too (only matters with versus); owned by the match view. */
   showMobs?: boolean;
   onShowMobs?: (on: boolean) => void;
+  /** Deaths, assists or revives switched off; owned by the match view. */
+  hiddenMarks?: ReadonlySet<MarkKind>;
+  onToggleMark?: (kind: MarkKind) => void;
   nowAt: number; activeIndex: number;
   visibleIndices: Set<number>; rounds: { start: number; end: number; number: number }[];
   onChoose: (event: KillEvent) => void; onSeek: (at: number) => void;
@@ -75,7 +78,8 @@ export function KillOverview({ clips, events: allEvents, allCount, start, end, z
   const zoomed = length < end - start - 1;
   const pct = (at: number) => (at - view.start) / Math.max(1, length) * 100;
   const ticks = clockTicks(view.start, view.end, zero, width);
-  const marks = moments.filter(m => m.kind !== "player");
+  const markKinds = markCounts(moments);
+  const marks = visibleMoments(moments, hiddenMarks).filter(m => m.kind !== "player");
 
   useEffect(() => {
     const el = track.current;
@@ -136,6 +140,10 @@ export function KillOverview({ clips, events: allEvents, allCount, start, end, z
       {split && <div className="ko-filter" role="group" aria-label="Which kills to show">
         <button type="button" aria-pressed={!showMobs} onClick={() => toggleMobs(false)}><User size={12} weight="bold" /> Players <small>{players}</small></button>
         <button type="button" aria-pressed={showMobs} onClick={() => toggleMobs(true)}><Crosshair size={12} weight="bold" /> All <small>{allEvents.length}</small></button>
+      </div>}
+      {markKinds.length > 0 && onToggleMark && <div className="ko-filter ko-marks" role="group" aria-label="Which moments to show">
+        {markKinds.map(({ kind, count }) => <button key={kind} type="button" className={kind} aria-pressed={!hiddenMarks.has(kind)} onClick={() => onToggleMark(kind)}
+          title={`${hiddenMarks.has(kind) ? "Show" : "Hide"} ${MOMENT_NAMES[kind].toLowerCase()}s`}><MomentIcon kind={kind} size={12} /> {MOMENT_NAMES[kind]}s <small>{count}</small></button>)}
       </div>}
       <div className="ko-kill-nav">
         <button type="button" disabled={!previous} onClick={() => previous && choose(previous)} title="Previous kill (Alt+Left)" aria-label="Previous kill"><CaretLeft size={13} /></button>

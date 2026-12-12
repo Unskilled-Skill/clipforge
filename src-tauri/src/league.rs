@@ -117,7 +117,8 @@ fn live_stats(data: &Value) -> Option<PlayerStats> {
         }
         if event["VictimName"].as_str() == Some(name) {
             deaths_at.push(at);
-        } else if event["Assisters"].as_array().is_some_and(|a| a.iter().any(|x| x.as_str() == Some(name))) {
+        } else if event["KillerName"].as_str() != Some(name)
+            && event["Assisters"].as_array().is_some_and(|a| a.iter().any(|x| x.as_str() == Some(name))) {
             assists_at.push(at);
         }
     }
@@ -568,6 +569,7 @@ mod tests {
             {"EventName":"ChampionKill","EventTime":95.5,"KillerName":"Other","VictimName":"Me","Assisters":[]},
             {"EventName":"ChampionKill","EventTime":140.0,"KillerName":"Ally","VictimName":"Foe","Assisters":["Me","Ally2"]},
             {"EventName":"ChampionKill","EventTime":150.0,"KillerName":"Me","VictimName":"Foe","Assisters":[]},
+            {"EventName":"ChampionKill","EventTime":155.0,"KillerName":"Me","VictimName":"Foe","Assisters":["Me"]},
             {"EventName":"ChampionKill","EventTime":160.0,"KillerName":"Ally","VictimName":"Foe","Assisters":["Meow"]},
             {"EventName":"DragonKill","EventTime":170.0,"KillerName":"Ally","Assisters":["Me"]}
         ]}});

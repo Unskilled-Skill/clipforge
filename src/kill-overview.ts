@@ -17,6 +17,25 @@ export function matchMoments(matches: { clock_start?: number | null; player_stat
   ]).sort((a, b) => a.at - b.at);
 }
 
+/** Moments drawn as their own marks (and filterable): everything but "player". */
+export type MarkKind = Exclude<MomentKind, "player">;
+export const MARK_KINDS: readonly MarkKind[] = ["death", "assist", "revive"];
+
+/** Mark kinds this match has, in fixed order, with how many of each. */
+export function markCounts(moments: Moment[]): { kind: MarkKind; count: number }[] {
+  return MARK_KINDS.map((kind) => ({ kind, count: moments.filter((m) => m.kind === kind).length })).filter((k) => k.count > 0);
+}
+
+/** Drops the hidden mark kinds; "player" moments always stay (they tag kills). */
+export function visibleMoments(moments: Moment[], hidden: ReadonlySet<MarkKind>): Moment[] {
+  return moments.filter((m) => m.kind === "player" || !hidden.has(m.kind));
+}
+
+/** Hidden mark kinds as saved ("death,assist"); unknown names are ignored. */
+export function parseHiddenMarks(raw: string | null): Set<MarkKind> {
+  return new Set((raw ?? "").split(",").filter((k): k is MarkKind => (MARK_KINDS as readonly string[]).includes(k)));
+}
+
 /** Kills within 1.5 s of a player-kill moment were players; the rest mobs. */
 export function isPlayerKill(at: number, moments: Moment[]): boolean {
   return moments.some((m) => m.kind === "player" && Math.abs(m.at - at) <= 1500);

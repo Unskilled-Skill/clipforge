@@ -73,3 +73,15 @@ test('match moments put each match on its own clock', async () => {
     { at: 2001000, kind: 'assist' }, { at: 2010000, kind: 'death' },
   ]);
 });
+
+test('mark filter counts kinds, hides chosen ones and keeps player tags', async () => {
+  const { markCounts, visibleMoments, parseHiddenMarks } = await import('../src/kill-overview.ts');
+  const moments = [
+    { at: 1, kind: 'assist' }, { at: 2, kind: 'death' }, { at: 3, kind: 'assist' }, { at: 4, kind: 'player' },
+  ];
+  assert.deepEqual(markCounts(moments), [{ kind: 'death', count: 1 }, { kind: 'assist', count: 2 }]);
+  const hidden = parseHiddenMarks('death,bogus,player');
+  assert.deepEqual([...hidden], ['death']);
+  assert.deepEqual(visibleMoments(moments, hidden).map((m) => m.at), [1, 3, 4]);
+  assert.deepEqual(visibleMoments(moments, parseHiddenMarks(null)), moments);
+});

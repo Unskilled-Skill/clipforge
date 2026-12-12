@@ -1287,6 +1287,10 @@ input, textarea { caret-color: var(--st-accent); }
 .ko .ko-filter > button[aria-pressed="true"] { background: #2a2a31; color: var(--st-text); }
 .ko .ko-filter > button[aria-pressed="true"]:first-child svg { color: #f2b45a; }
 .ko-filter small { color: var(--st-muted); font-variant-numeric: tabular-nums; }
+.ko .ko-marks > button[aria-pressed="true"].death svg { color: #f08a7a; }
+.ko .ko-marks > button[aria-pressed="true"].assist svg { color: #9db8f0; }
+.ko .ko-marks > button[aria-pressed="true"].revive svg { color: #7fd69a; }
+.ko .ko-marks > button[aria-pressed="false"] { opacity: 0.6; }
 .ko .ko-pin.active { border-color: #3b8b80; background: #17312d; color: #a6ebdf; }
 .ko .ko-pin.active::after { background: var(--st-accent); }
 .ko .ko-pin:hover, .ko .ko-pin[aria-expanded="true"] { border-color: var(--st-text-2); }

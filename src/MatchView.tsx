@@ -12,7 +12,7 @@ import { HighlightStrip } from "./HighlightStrip";
 import { matchPlayerFacts, withoutResult } from "./match-presentation";
 import { ChampionIcon } from "./champion-icon";
 import { matchesHighlightSearch } from "./clip-presentation";
-import { killEvents, matchMoments, playingHighlightIndex, alignGeneratedHighlights, isPlayerKill, type Moment, type MomentKind } from "./kill-overview";
+import { killEvents, matchMoments, playingHighlightIndex, alignGeneratedHighlights, isPlayerKill, parseHiddenMarks, visibleMoments, type MarkKind, type Moment, type MomentKind } from "./kill-overview";
 import { KillOverview, MomentIcon, MOMENT_NAMES } from "./KillOverview";
 import { TrackAudio, tracksOf } from "./TrackAudio";
 import { Booster, MAX_GAIN, trackPlayback } from "./track-playback";
@@ -149,6 +149,14 @@ export function MatchView({ runs, initialRun, game, icon, starred, onStar, onEdi
   // unless asked for; shared by the kill feed and the timeline.
   const [showMobs, setShowMobsNow] = useState(() => localStorage.getItem("ko.showMobs") === "1");
   const setShowMobs = (on: boolean) => { setShowMobsNow(on); localStorage.setItem("ko.showMobs", on ? "1" : "0"); };
+  // Deaths, assists and revives the user hid; shared by the kill feed and the timeline.
+  const [hiddenMarks, setHiddenMarksNow] = useState(() => parseHiddenMarks(localStorage.getItem("ko.hiddenMarks")));
+  const toggleMark = (kind: MarkKind) => setHiddenMarksNow((now) => {
+    const next = new Set(now);
+    if (!next.delete(kind)) next.add(kind);
+    localStorage.setItem("ko.hiddenMarks", [...next].join(","));
+    return next;
+  });
   const [big, setBigNow] = useState(false);
   // Enlarging glides: the side panels slide away and the player grows into
   // their room, while the transport and match timeline stay under it.
@@ -437,7 +445,7 @@ export function MatchView({ runs, initialRun, game, icon, starred, onStar, onEdi
   const feed = [
     ...kills.map((k, n) => ({ at: k.at, kill: k, number: n + 1, kind: (split ? (isPlayerKill(k.at, moments) ? "player" : "mob") : "kill") as MomentKind | "mob" | "kill" }))
       .filter((f) => !split || showMobs || f.kind === "player"),
-    ...moments.filter((m) => m.kind !== "player").map((m) => ({ at: m.at, kill: null, number: 0, kind: m.kind as MomentKind | "mob" | "kill" })),
+    ...visibleMoments(moments, hiddenMarks).filter((m) => m.kind !== "player").map((m) => ({ at: m.at, kill: null, number: 0, kind: m.kind as MomentKind | "mob" | "kill" })),
   ].sort((a, b) => a.at - b.at);
   const feedPlayers = split ? kills.filter((k) => isPlayerKill(k.at, moments)).length : 0;
   // The entry playing now: from 3 s before it until 3 s before the next.
@@ -731,7 +739,7 @@ export function MatchView({ runs, initialRun, game, icon, starred, onStar, onEdi
       </div>
 
       <KillOverview key={`overview-${run.key}`} clips={clips} events={overviewKills} allCount={kills.length}
-        start={span.start} end={span.end} zero={zero} moments={moments} versus={split} showMobs={showMobs} onShowMobs={setShowMobs} nowAt={nowAt} activeIndex={activeIdx} visibleIndices={visibleIndices} rounds={rounds}
+        start={span.start} end={span.end} zero={zero} moments={moments} versus={split} showMobs={showMobs} onShowMobs={setShowMobs} hiddenMarks={hiddenMarks} onToggleMark={toggleMark} nowAt={nowAt} activeIndex={activeIdx} visibleIndices={visibleIndices} rounds={rounds}
         onChoose={event => {
           const index = event.highlightIndex ?? event.i;
           const offset = (event.at - clips[index].start) / 1000 - 3;
