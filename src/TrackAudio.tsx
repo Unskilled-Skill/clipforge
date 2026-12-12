@@ -7,34 +7,42 @@
 //
 // Only heard tracks get an element: every element streams the whole file, so
 // idle ones would only compete with the video for reads and seeks. Callers
-// mount this only when the plain video can't play the mix (the audio-track
-// API exists and the mix isn't just the default track at full volume).
+// mount this only for mixes the video can't play itself (see trackPlayback):
+// the mix alone, at any volume, is the video's own default track.
+//
+// The elements are made here, not rendered: a MediaPool owns them, so each
+// track has exactly one element for the life of this component and every one
+// is stopped and its stream dropped on unmount. (Rendered elements were
+// reached through React refs, which are already null when effect cleanups
+// run: unmounted elements were never paused or released.)
 
 import { useEffect, useRef, type RefObject } from "react";
 import { convertFileSrc } from "./tauri-shim";
 import { playerLog } from "./player-diag";
+import { clampGain, MediaPool } from "./track-playback";
 
 type TrackList = { length: number; [i: number]: { enabled: boolean } };
 export const tracksOf = (el: HTMLMediaElement | null) => (el as unknown as { audioTracks?: TrackList } | null)?.audioTracks;
 
-export function TrackAudio({ video, path, keep, gain }: {
+export function TrackAudio({ video, path, tracks, gain }: {
   video: RefObject<HTMLVideoElement | null>;
   path: string;
-  keep: Set<number>;
+  /** Stream indices to hear. */
+  tracks: number[];
   /** Volume per track, 0-1 (missing: full). */
   gain?: Record<number, number>;
 }) {
-  const els = useRef<Record<number, HTMLAudioElement | null>>({});
   // Elements soloed to their track; until then they stay silent.
   const soloed = useRef(new WeakSet<HTMLAudioElement>());
-  const heard = [...keep].sort((a, b) => a - b);
+  const gainRef = useRef(gain);
+  gainRef.current = gain;
+  const pool = useRef<MediaPool<HTMLAudioElement> | null>(null);
 
   function applyVolumes() {
-    for (const [key, el] of Object.entries(els.current)) {
-      if (el) el.volume = soloed.current.has(el) ? Math.max(0, Math.min(1, gain?.[Number(key)] ?? 1)) : 0;
+    for (const [track, el] of pool.current?.entries() ?? []) {
+      el.volume = soloed.current.has(el) ? clampGain(gainRef.current?.[track]) : 0;
     }
   }
-  useEffect(applyVolumes);
 
   // The video stays silent while this plays its tracks.
   useEffect(() => {
@@ -44,7 +52,33 @@ export function TrackAudio({ video, path, keep, gain }: {
     return () => { v.muted = false; };
   }, [video, path]);
 
+  // One pool per recording; everything in it is released on the way out.
+  useEffect(() => {
+    const src = convertFileSrc(path);
+    const p = new MediaPool<HTMLAudioElement>((track) => {
+      const el = document.createElement("audio");
+      el.preload = "auto";
+      el.volume = 0;
+      el.addEventListener("loadedmetadata", () => solo(el, track), { once: true });
+      el.addEventListener("error", () => playerLog("audio", `track ${track} error ${el.error?.code}: ${el.error?.message ?? ""}`));
+      el.src = src;
+      return el;
+    });
+    pool.current = p;
+    return () => { p.releaseAll(); if (pool.current === p) pool.current = null; };
+  }, [path]);
+
+  // Heard tracks → elements (made once per track, released when unheard).
+  const trackKey = [...new Set(tracks)].sort((a, b) => a - b).join(",");
+  useEffect(() => {
+    pool.current?.sync(trackKey ? trackKey.split(",").map(Number) : []);
+    applyVolumes();
+  }, [trackKey, path]);
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  useEffect(applyVolumes);
+
   function solo(el: HTMLAudioElement, track: number) {
+    if (!pool.current?.has(track) || pool.current.get(track) !== el) return; // released meanwhile
     const list = tracksOf(el);
     if (!list || list.length <= track) { playerLog("audio", `track ${track}: no such track (${list?.length ?? "no API"})`); return; }
     for (let k = 0; k < list.length; k++) list[k].enabled = k === track;
@@ -62,11 +96,15 @@ export function TrackAudio({ video, path, keep, gain }: {
   useEffect(() => {
     const v = video.current;
     if (!v) return;
-    const all = () => Object.values(els.current).filter((el): el is HTMLAudioElement => !!el);
+    const all = () => pool.current?.all() ?? [];
     const align = (force: boolean) => {
-      for (const el of all()) if (force || Math.abs(el.currentTime - v.currentTime) > 0.2) el.currentTime = v.currentTime;
+      for (const el of all()) {
+        // A seek still under way would read as drift and seek again forever.
+        if (el.seeking) continue;
+        if (force || Math.abs(el.currentTime - v.currentTime) > 0.2) el.currentTime = v.currentTime;
+      }
     };
-    const play = () => { align(true); for (const el of all()) void el.play().catch(() => {}); };
+    const play = () => { align(true); for (const el of all()) if (el.paused) void el.play().catch(() => {}); };
     const pause = () => { for (const el of all()) el.pause(); };
     // Seek once the video has landed, not on every step of a drag.
     const seeked = () => align(true);
@@ -93,18 +131,5 @@ export function TrackAudio({ video, path, keep, gain }: {
     };
   }, [video, path]);
 
-  return (
-    <>
-      {heard.map((i) => (
-        <audio
-          key={`${path}#${i}`}
-          ref={(el) => { els.current[i] = el; }}
-          src={convertFileSrc(path)}
-          preload="auto"
-          onLoadedMetadata={(e) => solo(e.currentTarget, i)}
-          onError={(e) => playerLog("audio", `track ${i} error ${e.currentTarget.error?.code}: ${e.currentTarget.error?.message ?? ""}`)}
-        />
-      ))}
-    </>
-  );
+  return null;
 }

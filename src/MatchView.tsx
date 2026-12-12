@@ -15,6 +15,7 @@ import { matchesHighlightSearch } from "./clip-presentation";
 import { killEvents, matchMoments, playingHighlightIndex, alignGeneratedHighlights, isPlayerKill, type Moment, type MomentKind } from "./kill-overview";
 import { KillOverview, MomentIcon, MOMENT_NAMES } from "./KillOverview";
 import { TrackAudio, tracksOf } from "./TrackAudio";
+import { trackPlayback } from "./track-playback";
 import { playerLog, watchVideo } from "./player-diag";
 import "./clip-lightbox.css";
 import { mixStreams, setHeard, trackLabels, type RoleMix, type TrackRole } from "./audio-tracks";
@@ -207,6 +208,13 @@ export function MatchView({ runs, initialRun, game, icon, starred, onStar, onEdi
   }, [source?.clip.path]);
   const roleMix = (source && mixes.byPath[source.clip.path]) || mixes.last;
   const { keep, gain } = mixStreams(roleMix, roles);
+  // The mix alone (any volume) is the video's own track: just its volume.
+  // Hidden per-track elements only for mixes the video can't play.
+  const playback = trackPlayback(keep, gain, mixerReady ? roles.length : 0);
+  const videoVolume = playback.mode === "video" ? playback.volume : 1;
+  useEffect(() => {
+    if (video.current) video.current.volume = videoVolume;
+  }, [videoVolume, source?.clip.path]);
   function changeMix(next: RoleMix) {
     if (!source) return;
     const path = source.clip.path;
@@ -532,7 +540,7 @@ export function MatchView({ runs, initialRun, game, icon, starred, onStar, onEdi
           }}
         />
         {/* The video plays its default track (the mix) itself; separate elements only for any other mix. */}
-        {roles.length > 1 && mixerReady && !(keep.size === 1 && keep.has(0) && (gain[0] ?? 1) >= 1) && <TrackAudio key={source.clip.path} video={video} path={source.clip.path} keep={keep} gain={gain} />}
+        {playback.mode === "elements" && <TrackAudio key={source.clip.path} video={video} path={source.clip.path} tracks={playback.tracks} gain={gain} />}
       </div>
 
       {/* Beside the video: rounds for round games, otherwise the kill feed
