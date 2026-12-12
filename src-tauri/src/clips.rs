@@ -1254,6 +1254,12 @@ pub async fn convert_for_preview(path: String) -> Result<(), String> {
     .await
 }
 
+/// The H.264 encoder exports and shares use, or None without ffmpeg.
+/// Blocking (probes with test encodes the first time).
+pub fn share_encoder() -> Option<String> {
+    find_ffmpeg().map(|f| best_h264_encoder(&f))
+}
+
 /// Best available H264 encoder for this machine, probed once with a real
 /// test encode: NVIDIA -> AMD -> Intel -> CPU fallback.
 fn best_h264_encoder(ffmpeg: &PathBuf) -> String {

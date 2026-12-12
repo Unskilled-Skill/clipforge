@@ -6,7 +6,7 @@ import {curateClip,readDecisions,highlightKey,type Decision} from './highlight-c
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { flushSync } from "react-dom";
 import { formatDate } from "./format-date";
-import { ArrowLeft, ArrowsIn, ArrowsOut, CornersOut, CaretLeft, CaretRight, Crosshair, FilmStrip, Pause, Play, Scissors, SkipBack, SkipForward, SpeakerHigh, SpeakerSlash, Star, User, Layout } from "@phosphor-icons/react";
+import { ArrowLeft, ArrowsIn, ArrowsOut, CornersOut, CaretLeft, CaretRight, Crosshair, FilmStrip, Pause, Play, Scissors, ShareNetwork, SkipBack, SkipForward, SpeakerHigh, SpeakerSlash, Star, User, Layout } from "@phosphor-icons/react";
 import { convertFileSrc, invoke, isTauri } from "./tauri-shim";
 import { HighlightStrip } from "./HighlightStrip";
 import { matchPlayerFacts, withoutResult } from "./match-presentation";
@@ -75,8 +75,12 @@ const LAYOUT_PARTS: [keyof Omit<MatchLayout, "sideW" | "stageH">, string][] = [
   ["nav", "Library sidebar"], ["head", "Match header"], ["tabs", "Match tabs"], ["side", "Side panel"], ["ko", "Kill timeline"], ["strip", "Highlights"],
 ];
 
-export function MatchView({ runs, initialRun, game, icon, starred, onStar, onEdit, onBack, onMontage }: {
+export function MatchView({ runs, initialRun, game, icon, starred, onStar, onEdit, onBack, onMontage, onShare, shareLabel }: {
   onMontage?:(clips:MatchClip[])=>void;
+  /** Upload this highlight as an H.264 link (R2) and copy the link. */
+  onShare?: (clip: ClipInfo, range?: [number, number]) => void;
+  /** Button text: "Share", or upload progress while sharing (then disabled). */
+  shareLabel?: string;
   runs: MatchRun[];
   initialRun: number;
   game: string;
@@ -697,6 +701,11 @@ export function MatchView({ runs, initialRun, game, icon, starred, onStar, onEdi
         <button type="button" className="tx-toggle" aria-pressed={starred(active.clip.path)} onClick={() => onStar(active.clip)}>
           <Star size={13} weight={starred(active.clip.path) ? "fill" : "regular"} /> {starred(active.clip.path) ? "Starred" : "Star"}
         </button>
+        {onShare && active !== full && (
+          <button type="button" className="tx-toggle" disabled={shareLabel !== "Share"} title="Upload this highlight and copy a link that plays in Discord and browsers" onClick={() => onShare(active.clip, active.range)}>
+            <ShareNetwork size={13} /> {shareLabel ?? "Share"}
+          </button>
+        )}
         <button type="button" className="tx-toggle" onClick={() => onEdit(active.clip, active.range)}><Scissors size={13} /> {active === full ? "Edit match" : "Edit clip"}</button>
       </div>
 

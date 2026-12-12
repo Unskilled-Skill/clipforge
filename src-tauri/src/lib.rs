@@ -587,6 +587,8 @@ pub fn run() {
             share::share_catbox,
             share::share_litterbox,
             share::share_r2,
+            share::test_r2,
+            share::share_health,
             share::share_youtube,
             share::share_streamable,
             share::list_share_links,

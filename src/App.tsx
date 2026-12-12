@@ -1766,6 +1766,33 @@ function App() {
     }
   }
 
+  /** One-click share from the match view: a highlight (or its range) to R2,
+   *  with the clip's remembered audio mix, without opening the editor. */
+  async function quickShare(clip: ClipInfo, range?: [number, number]) {
+    if (sharing) return;
+    if (!r2Ready) {
+      setError("Set up Cloudflare R2 first: Settings → Advanced → Sharing (setup guide and Save & test are there). Or use Edit clip → More ways to share.");
+      return;
+    }
+    setSharing("r2");
+    setError(null);
+    try {
+      const mem = audioMemory[clip.path];
+      await invoke<string>("share_r2", {
+        input: clip.path,
+        start: range?.[0] ?? 0,
+        end: range?.[1] ?? 0,
+        audioTracks: mem ? [...mem.keep].sort((a, b) => a - b).map((t) => [t, mem.gain[t] ?? 1]) : null,
+      });
+      showToast("Link copied — paste it anywhere, it plays in Discord");
+    } catch (e) {
+      setError(`Could not upload to ${LINK_HOST_NAME.r2}. Details: ${String(e)}`);
+    } finally {
+      setSharing(null);
+      setExportPct(null);
+    }
+  }
+
   /** Prepare the file, open the host's upload page, then wait for the link. */
   async function shareAssisted(host: AssistedHost) {
     if (!selected || trimEnd <= trimStart) return;
@@ -2527,6 +2554,8 @@ function App() {
               starred={(path) => favorites.includes(path)}
               onStar={(clip) => void toggleFavorite(clip)}
               onEdit={(clip, range) => selectClip(clip, range)}
+              onShare={(clip, range) => void quickShare(clip, range)}
+              shareLabel={shareLabel("r2", "Share")}
               onBack={() => setMatchView(null)}
             />
           </Suspense>

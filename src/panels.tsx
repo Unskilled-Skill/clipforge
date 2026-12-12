@@ -5,10 +5,10 @@ import {CaptureHistory} from './CaptureHistory';
 import { useEffect, useRef, useState } from "react";
 import { gameName } from "./clip-presentation";
 import type { Dispatch, ReactNode, SetStateAction } from "react";
-import { confirmDialog, invoke, listen, openDialog } from "./tauri-shim";
+import { confirmDialog, invoke, listen, openDialog, openUrl } from "./tauri-shim";
 import appIcon from "./assets/logo.svg";
 import { blacklistApp, isDiscordApp } from "./app-blacklist";
-import type { AudioDevice, AudioDevices, BackupStatus, CaptureTest, Diagnostics, GameSource, ObsStatus, RunningApp, Settings, SetupStatus, SupervisorState } from "./types";
+import type { AudioDevice, AudioDevices, BackupStatus, CaptureTest, Diagnostics, GameSource, HealthItem, ObsStatus, RunningApp, Settings, SetupStatus, SupervisorState } from "./types";
 import { captureTestLabel } from "./types";
 
 // Backend save echoes must not replace text being edited before its blur save.
@@ -454,16 +454,127 @@ const R2_FIELDS: { key: R2Field; label: string; placeholder: string; secret?: bo
   { key: "r2_public_url", label: "Public URL", placeholder: "https://pub-xxxx.r2.dev or your domain" },
 ];
 
+/// Pass/fail list for the sharing checks.
+function ShareCheckList({ items }: { items: HealthItem[] }) {
+  return (
+    <ul className="health-list share-checks">
+      {items.map((c) => (
+        <li key={c.label} className={`health-row ${c.status}`}>
+          {c.status === "ok" ? (
+            <CheckCircle size={16} weight="fill" aria-label="OK" />
+          ) : c.status === "skip" ? (
+            <Circle size={16} aria-label="Skipped" />
+          ) : (
+            <WarningCircle size={16} weight="fill" aria-label={c.status === "fail" ? "Failed" : "Warning"} />
+          )}
+          <span className="health-label">{c.label}</span>
+          <span className="health-value mono">{c.detail}</span>
+          {c.status !== "ok" && c.fix && <span className="health-fix">{c.fix}</span>}
+        </li>
+      ))}
+    </ul>
+  );
+}
+
+function ExtLink({ href, children }: { href: string; children: ReactNode }) {
+  return (
+    <a
+      href={href}
+      className="ext-link"
+      onClick={(e) => {
+        e.preventDefault();
+        void openUrl(href);
+      }}
+    >
+      {children}
+    </a>
+  );
+}
+
+function checkSummary(items: HealthItem[]): string {
+  const fails = items.filter((i) => i.status === "fail").length;
+  const warns = items.filter((i) => i.status === "warn").length;
+  if (fails) return `${fails} problem${fails > 1 ? "s" : ""} found`;
+  if (warns) return `Working, ${warns} warning${warns > 1 ? "s" : ""}`;
+  return "All checks passed";
+}
+
 /// Cloudflare R2: the recommended share host (free, full quality, no expiry).
 function R2Settings(props: { settings: Settings; saveSettings: (s: Settings) => Promise<void> }) {
   const { settings, saveSettings } = props;
   const read = () => Object.fromEntries(R2_FIELDS.map((f) => [f.key, settings[f.key] ?? ""])) as Record<R2Field, string>;
   const [draft, setDraft] = useState(read);
+  const [testing, setTesting] = useState(false);
+  const [result, setResult] = useState<HealthItem[] | null>(null);
+  const [error, setError] = useState<string | null>(null);
   useEffect(() => setDraft(read()), [settings.r2_account_id, settings.r2_access_key_id, settings.r2_secret, settings.r2_bucket, settings.r2_public_url]);
   const ready = R2_FIELDS.every((f) => (settings[f.key] ?? "").trim());
+  const trimmed = () => Object.fromEntries(R2_FIELDS.map((f) => [f.key, draft[f.key].trim()])) as Record<R2Field, string>;
+  const dirty = R2_FIELDS.some((f) => draft[f.key].trim() !== (settings[f.key] ?? ""));
+  async function saveAndTest() {
+    setTesting(true);
+    setError(null);
+    setResult(null);
+    const values = trimmed();
+    try {
+      // All five in one save, so nothing typed is lost.
+      if (dirty) await saveSettings({ ...settings, ...values });
+      setResult(
+        await invoke<HealthItem[]>("test_r2", {
+          accountId: values.r2_account_id,
+          accessKeyId: values.r2_access_key_id,
+          secret: values.r2_secret,
+          bucket: values.r2_bucket,
+          publicUrl: values.r2_public_url,
+        }),
+      );
+    } catch (e) {
+      setError(String(e));
+    } finally {
+      setTesting(false);
+    }
+  }
   return (
     <div className="set-col">
       <span className="field-label">Cloudflare R2 {ready ? "· ready" : "(recommended)"}</span>
+      <span className="field-hint">
+        Free up to 10 GB, no bandwidth fees, links never expire, full quality. ClipForge stops uploading at 9.5 GB so
+        you stay inside the free tier.
+      </span>
+      <details className="r2-guide" open={!ready}>
+        <summary>Setup guide (about 5 minutes)</summary>
+        <ol>
+          <li>
+            <ExtLink href="https://dash.cloudflare.com/sign-up">Create a Cloudflare account</ExtLink>, then open{" "}
+            <ExtLink href="https://dash.cloudflare.com/?to=/:account/r2/overview">R2 Object Storage</ExtLink> and enable
+            it (needs a card on file; the free tier isn't charged).
+          </li>
+          <li>
+            <b>Create bucket</b>, e.g. <code>clips</code>. Location: Automatic. Put its name in <b>Bucket</b> below.
+          </li>
+          <li>
+            Open the bucket → <b>Settings</b> → <b>Public Development URL</b> → <b>Enable</b>. Copy the{" "}
+            <code>https://pub-….r2.dev</code> URL into <b>Public URL</b>.{" "}
+            <ExtLink href="https://developers.cloudflare.com/r2/buckets/public-buckets/">Help</ExtLink>
+          </li>
+          <li>
+            The <b>S3 API</b> line on that page reads <code>https://&lt;Account ID&gt;.r2.cloudflarestorage.com/…</code>.
+            The 32 characters before <code>.r2</code> are your <b>Account ID</b>.
+          </li>
+          <li>
+            <ExtLink href="https://dash.cloudflare.com/?to=/:account/r2/api-tokens">Manage API tokens</ExtLink> →{" "}
+            <b>Create Account API token</b> → permission <b>Object Read &amp; Write</b> (not Admin), <b>Apply to specific
+            buckets only</b> → your bucket → Create. Copy the <b>Access Key ID</b> and <b>Secret Access Key</b> (shown
+            once). The "Token value" isn't needed.{" "}
+            <ExtLink href="https://developers.cloudflare.com/r2/api/tokens/">Help</ExtLink>
+          </li>
+          <li>
+            Press <b>Save &amp; test</b>. Optional: in the bucket's Settings add an{" "}
+            <ExtLink href="https://developers.cloudflare.com/r2/buckets/object-lifecycles/">object lifecycle rule</ExtLink>{" "}
+            to delete clips after e.g. 30 days.
+          </li>
+        </ol>
+      </details>
       {R2_FIELDS.map((f) => (
         <label key={f.key} className="set-col">
           <span className="field-hint">{f.label}</span>
@@ -481,12 +592,46 @@ function R2Settings(props: { settings: Settings; saveSettings: (s: Settings) => 
           />
         </label>
       ))}
+      <div className="share-check-actions">
+        <button className="setup-btn" disabled={testing} onClick={() => void saveAndTest()}>
+          {testing ? "Testing…" : dirty ? "Save & test" : "Test connection"}
+        </button>
+        {result && !testing && <span className="field-hint">{checkSummary(result)}</span>}
+      </div>
+      {error && <span className="health-fix">{error}</span>}
+      {result && <ShareCheckList items={result} />}
+    </div>
+  );
+}
+
+/// One button that checks every share target at once.
+function ShareHealth() {
+  const [items, setItems] = useState<HealthItem[] | null>(null);
+  const [checking, setChecking] = useState(false);
+  async function run() {
+    setChecking(true);
+    try {
+      setItems(await invoke<HealthItem[]>("share_health"));
+    } catch (e) {
+      setItems([{ label: "Sharing", status: "fail", detail: String(e), fix: "" }]);
+    } finally {
+      setChecking(false);
+    }
+  }
+  return (
+    <div className="set-col">
+      <span className="field-label">Sharing health</span>
       <span className="field-hint">
-        Free up to 10 GB, no bandwidth fees, links never expire. Cloudflare dashboard → R2 → Create bucket;
-        in the bucket's Settings turn on the r2.dev public URL (or connect a domain) and paste it above.
-        Then R2 → Manage API tokens → Create token with Object Read &amp; Write for that bucket, and copy the
-        Account ID, Access Key ID and Secret here.
+        Checks the H.264 encoder shares use, your R2 keys, bucket, public link and space used, and whether catbox and
+        Litterbox are accepting uploads right now. Nothing stays uploaded.
       </span>
+      <div className="share-check-actions">
+        <button className="setup-btn" disabled={checking} onClick={() => void run()}>
+          {checking ? "Checking…" : "Check all share targets"}
+        </button>
+        {items && !checking && <span className="field-hint">{checkSummary(items)}</span>}
+      </div>
+      {items && <ShareCheckList items={items} />}
     </div>
   );
 }
@@ -1779,6 +1924,7 @@ export function SettingsPage(props: {
         </section>
             <section id="settings-sharing" className="advanced-section" aria-labelledby="sharing-title">
               <h2 id="sharing-title" className="set-head-title">Sharing</h2>
+              <ShareHealth />
               <R2Settings settings={settings} saveSettings={saveSettings} />
               <CatboxSettings settings={settings} saveSettings={saveSettings} />
             </section>

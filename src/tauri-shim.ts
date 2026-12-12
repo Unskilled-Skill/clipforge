@@ -306,6 +306,21 @@ async function mockInvoke(cmd: string, _args?: Record<string, unknown>): Promise
       return "https://litter.catbox.moe/abc123.mp4";
     case "share_r2":
       return "https://pub-0123.r2.dev/clipforge/1765500000-clip.mp4";
+    case "test_r2":
+      return [
+        { label: "Account ID", status: "ok", detail: "format looks right", fix: "" },
+        { label: "Keys and bucket", status: "ok", detail: "signed in · 0.42 GB of 9.5 GB cap used (4%)", fix: "" },
+        { label: "Upload", status: "ok", detail: "test file written", fix: "" },
+        { label: "Public link", status: "fail", detail: "public URL answered 404 Not Found", fix: "Bucket → Settings → Public Development URL must be Enabled." },
+        { label: "Cleanup", status: "ok", detail: "test file deleted", fix: "" },
+      ];
+    case "share_health":
+      return [
+        { label: "H.264 encoder", status: "ok", detail: "h264_amf (GPU)", fix: "" },
+        { label: "Cloudflare R2", status: "ok", detail: "signed in · 0.42 GB of 9.5 GB cap used (4%)", fix: "" },
+        { label: "catbox.moe", status: "ok", detail: "reachable (a real share is the final proof)", fix: "" },
+        { label: "Litterbox", status: "fail", detail: "refusing uploads (412: Invalid uploader)", fix: "Down on their side for everyone. Use R2 instead." },
+      ];
     case "share_streamable":
     case "share_youtube":
     case "save_share_link":

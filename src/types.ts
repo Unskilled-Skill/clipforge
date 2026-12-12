@@ -89,6 +89,15 @@ export interface SupervisorState {
   game_elevated: boolean;
 }
 
+/** One line of a sharing health check (`test_r2`, `share_health`). */
+export interface HealthItem {
+  label: string;
+  status: "ok" | "warn" | "fail" | "skip";
+  detail: string;
+  /** What to do about it; empty when ok. */
+  fix: string;
+}
+
 export interface Diagnostics {
   obs_connected: boolean;
   obs_version: string | null;
