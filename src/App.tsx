@@ -59,6 +59,7 @@ import {
 import { ClipLightbox } from "./ClipLightbox";
 import { AppPickerModal, Modal, OnboardingModal, SettingsPage, VcPickerModal, voiceAppsOf } from "./panels";
 import { keepTrack, streamsForIds, trackLabels, withoutOverlaps, type TrackRole } from "./audio-tracks";
+import { Booster, clampBoost } from "./track-playback";
 import { matchMoments } from "./kill-overview";
 import { TimelineController } from "./timeline/controller";
 import { Filmstrip, KillMarkers, Ruler } from "./timeline/parts";
@@ -255,6 +256,8 @@ function App() {
   const [audioKeep, setAudioKeep] = useState<Set<number>>(new Set([0]));
   // Per-track export gain, 1 = unchanged. Applied in the ffmpeg mix.
   const [trackGain, setTrackGain] = useState<Record<number, number>>({});
+  // Preview past 100%: one Web Audio graph per element, built on first boost.
+  const previewBoost = useRef(new Booster<HTMLMediaElement>());
 
   // Filmstrip image for the editor's video lane (10 tiled frames).
 
@@ -742,19 +745,20 @@ function App() {
     // state says nothing about the user's wish: play at full volume.)
     const hasTrackApi = !!v && "audioTracks" in v;
     const master = !v || !hasTrackApi ? 1 : v.muted ? 0 : v.volume;
+    previewBoost.current.releaseWhere((el) => !el.isConnected);
     for (const key of Object.keys(trackAudioRefs.current)) {
       const i = Number(key);
       const el = trackAudioRefs.current[i];
       if (!el) continue;
       const audible = configuredTracks.current.has(i) && audioKeep.has(i);
-      el.volume = audible ? Math.max(0, Math.min(1, trackGain[i] ?? 1)) * master : 0;
+      previewBoost.current.set(el, audible ? clampBoost(trackGain[i]) * master : 0);
     }
   }
 
   // Track gain → live playback volume. With the per-track mixer active every
   // slider mixes live; otherwise (single-track clip or no track API) fall
-  // back to the master volume following the first checked track. >100%
-  // boosts land in the export only — element volume caps at 1.
+  // back to the master volume following the first checked track. Past 100%
+  // the Booster plays it through Web Audio; the export applies the same gain.
   useEffect(() => {
     if (perTrackOk.current) {
       applyTrackVolumes();
@@ -763,7 +767,8 @@ function App() {
     const v = videoRef.current;
     if (!v) return;
     const first = [...audioKeep].sort((a, b) => a - b)[0];
-    v.volume = Math.max(0, Math.min(1, first != null ? trackGain[first] ?? 1 : 1));
+    previewBoost.current.releaseWhere((el) => !el.isConnected);
+    previewBoost.current.set(v, first != null ? trackGain[first] : 1);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [audioKeep, trackGain, selected]);
 
@@ -789,6 +794,7 @@ function App() {
           if (!el.paused) el.pause();
         } else if (el.paused) {
           el.currentTime = v.currentTime;
+          previewBoost.current.resume();
           el.play().catch(() => {});
         } else if (Math.abs(el.currentTime - v.currentTime) > 0.2) {
           el.currentTime = v.currentTime;
@@ -3136,7 +3142,10 @@ function App() {
               <video
                 ref={videoRef}
                 key={`${selected.path}#${playerReload}`}
+                // CORS, or a boost through Web Audio would play silence.
+                crossOrigin="anonymous"
                 src={convertFileSrc(selected.path)}
+                onPlay={() => previewBoost.current.resume()}
                 controls
                 autoPlay
                 // Its volume/mute controls are the mixer's master.
@@ -3198,6 +3207,7 @@ function App() {
                     ref={(el) => {
                       trackAudioRefs.current[t.i] = el;
                     }}
+                    crossOrigin="anonymous"
                     src={convertFileSrc(selected.path)}
                     preload="auto"
                     onLoadedMetadata={(e) => configTrackAudio(e.currentTarget, t.i)}
@@ -3530,10 +3540,12 @@ function App() {
                             step={0.05}
                             value={gain}
                             disabled={!on}
-                            title={`Export volume: ${Math.round(gain * 100)}% — double-click resets`}
+                            list="mt-gain-ticks"
+                            title={`Volume: ${Math.round(gain * 100)}% (up to 200%) — double-click resets`}
                             onDoubleClick={() => setTrackGain((g) => ({ ...g, [t.i]: 1 }))}
                             onChange={(e) => setTrackGain((g) => ({ ...g, [t.i]: Number(e.target.value) }))}
                           />
+                          {on && gain !== 1 && <span className={`mt-pct mono ${gain > 1 ? "boost" : ""}`} aria-hidden="true">{Math.round(gain * 100)}%</span>}
                           <button
                             type="button"
                             className="mt-mute"
@@ -3547,6 +3559,7 @@ function App() {
                         </div>
                       );
                     })}
+                    <datalist id="mt-gain-ticks"><option value={1} /></datalist>
                     {killMarkers.length > 0 && <div className="mt-label mt-kills-label"><span className="mt-id">E</span>Kills</div>}
                   </div>
                   <div ref={tl.scroller} className={`mt-scroller ${timelineZoom > 1 ? "zoomed" : ""}`}>

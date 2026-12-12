@@ -60,7 +60,7 @@ export function trackLabels(roles: TrackRole[]): TrackMeta[] {
 }
 
 /// A listening mix kept by role (not stream index), so it means the same in
-/// recordings that skipped a track. Missing gains are 100%.
+/// recordings that skipped a track. Missing gains are 100%; up to 200%.
 export type RoleMix = { heard: TrackRole[]; gain: Partial<Record<TrackRole, number>> };
 
 /// A role mix → this recording's heard streams and per-stream volume. Tracks
@@ -69,7 +69,7 @@ export type RoleMix = { heard: TrackRole[]; gain: Partial<Record<TrackRole, numb
 export function mixStreams(mix: RoleMix, roles: TrackRole[]): { keep: Set<number>; gain: Record<number, number> } {
   const keep = new Set(roles.map((r, i) => (mix.heard.includes(r) ? i : -1)).filter((i) => i >= 0));
   if (roles.length > 1 && keep.size === 0 && mix.heard.length) keep.add(0);
-  const gain = Object.fromEntries(roles.map((r, i) => [i, Math.max(0, Math.min(1, mix.gain[r] ?? 1))]));
+  const gain = Object.fromEntries(roles.map((r, i) => [i, Math.max(0, Math.min(2, mix.gain[r] ?? 1))]));
   return { keep: withoutOverlaps(keep, roles), gain };
 }
 

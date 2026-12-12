@@ -15,7 +15,7 @@ import { matchesHighlightSearch } from "./clip-presentation";
 import { killEvents, matchMoments, playingHighlightIndex, alignGeneratedHighlights, isPlayerKill, type Moment, type MomentKind } from "./kill-overview";
 import { KillOverview, MomentIcon, MOMENT_NAMES } from "./KillOverview";
 import { TrackAudio, tracksOf } from "./TrackAudio";
-import { trackPlayback } from "./track-playback";
+import { Booster, MAX_GAIN, trackPlayback } from "./track-playback";
 import { playerLog, watchVideo } from "./player-diag";
 import "./clip-lightbox.css";
 import { mixStreams, setHeard, trackLabels, type RoleMix, type TrackRole } from "./audio-tracks";
@@ -211,10 +211,20 @@ export function MatchView({ runs, initialRun, game, icon, starred, onStar, onEdi
   // The mix alone (any volume) is the video's own track: just its volume.
   // Hidden per-track elements only for mixes the video can't play.
   const playback = trackPlayback(keep, gain, mixerReady ? roles.length : 0);
-  const videoVolume = playback.mode === "video" ? playback.volume : 1;
+  // Silent while TrackAudio plays the tracks (it mutes the video too).
+  const videoVolume = playback.mode === "video" ? playback.volume : 0;
+  // Past 100% the video's sound goes through Web Audio (see Booster).
+  const videoBoost = useRef(new Booster<HTMLVideoElement>());
   useEffect(() => {
-    if (video.current) video.current.volume = videoVolume;
+    const v = video.current;
+    if (!v) return;
+    videoBoost.current.set(v, videoVolume);
   }, [videoVolume, source?.clip.path]);
+  useEffect(() => {
+    const boost = videoBoost.current;
+    // A video that left the page is thrown away (each recording gets its own).
+    return () => boost.releaseWhere((v) => !v.isConnected);
+  }, [source?.clip.path]);
   function changeMix(next: RoleMix) {
     if (!source) return;
     const path = source.clip.path;
@@ -507,6 +517,8 @@ export function MatchView({ runs, initialRun, game, icon, starred, onStar, onEdi
         <video
           ref={video}
           key={source.clip.path}
+          // CORS, or a boost through Web Audio would play silence.
+          crossOrigin="anonymous"
           src={convertFileSrc(source.clip.path)}
           preload="auto"
           onLoadedData={() => setFrameFor(source.clip.path)}
@@ -532,7 +544,7 @@ export function MatchView({ runs, initialRun, game, icon, starred, onStar, onEdi
           }}
           onError={(e) => playerLog("video", `error ${e.currentTarget.error?.code}: ${e.currentTarget.error?.message ?? ""}`)}
           onTimeUpdate={(e) => {const v=e.currentTarget;if(v.seeking)return;seekTarget.current=null;setNow(v.currentTime);if(!full&&source.range&&v.currentTime>=source.range[1]){if(picked<clips.length-1)choose(picked+1,0,true);else v.pause();}}}
-          onPlay={() => setPlaying(true)}
+          onPlay={() => { setPlaying(true); videoBoost.current.resume(); }}
           onPause={() => setPlaying(false)}
           onEnded={() => {
             // Straight on into the next clip of the match.
@@ -666,12 +678,13 @@ export function MatchView({ runs, initialRun, game, icon, starred, onStar, onEdi
                           <Icon size={14} weight={on ? "fill" : "regular"} />
                         </button>
                         <span className="mv-mixer-name">{label}<small>A{i + 1}</small></span>
-                        <input type="range" min={0} max={1} step={0.05} value={vol} aria-label={`${label} volume`} aria-valuetext={`${Math.round(vol * 100)} percent`} title="Double-click resets to 100%" onDoubleClick={() => setTrackVolume(i, 1)} onChange={(e) => setTrackVolume(i, Number(e.target.value))} />
-                        <span className="mv-mixer-pct mono">{on ? `${Math.round(vol * 100)}%` : "off"}</span>
+                        <input type="range" min={0} max={MAX_GAIN} step={0.05} list="mv-gain-ticks" value={vol} aria-label={`${label} volume`} aria-valuetext={`${Math.round(vol * 100)} percent`} title="Double-click resets to 100%" onDoubleClick={() => setTrackVolume(i, 1)} onChange={(e) => setTrackVolume(i, Number(e.target.value))} />
+                        <span className={`mv-mixer-pct mono ${on && vol > 1 ? "boost" : ""}`}>{on ? `${Math.round(vol * 100)}%` : "off"}</span>
                       </div>
                     );
                   })}
-                  <p className="mv-mixer-note">Mix holds every track, so it plays alone. Saved for this recording.</p>
+                  <datalist id="mv-gain-ticks"><option value={1} /></datalist>
+                  <p className="mv-mixer-note">Mix holds every track, so it plays alone. Up to 200% for quiet recordings. Saved for this recording.</p>
                 </div>
               )}
             </div>

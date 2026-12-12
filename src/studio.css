@@ -1105,6 +1105,10 @@ input, textarea { caret-color: var(--st-accent); }
 .st-editing .mt-label .mt-mute { margin-left: auto; }
 .st-editing .mt-label:hover .mt-gain:not(:disabled), .st-editing .mt-label .mt-gain:focus-visible { opacity: 1; }
 .st-editing .mt-label .mt-gain:disabled { opacity: 0; pointer-events: none; }
+/* A volume other than 100% shows as a number until the slider takes its place. */
+.st-editing .mt-label .mt-pct { position: absolute; right: 38px; width: 52px; text-align: right; font-size: 10px; color: var(--st-muted); pointer-events: none; transition: opacity 120ms ease; }
+.st-editing .mt-label .mt-pct.boost { color: var(--st-accent); }
+.st-editing .mt-label:hover .mt-pct, .st-editing .mt-label:focus-within .mt-pct { opacity: 0; }
 .mt-mute { flex: 0 0 22px; height: 20px; padding: 0; border: 1px solid #2e2e33; border-radius: 4px; background: transparent; color: #a1a1aa; display: grid; place-items: center; cursor: pointer; }
 .mt-mute:hover { border-color: #3a3a41; color: var(--st-text); }
 .mt-mute[aria-pressed="true"] { background: #3a2a16; border-color: #5a4120; color: #f0be6a; }
@@ -1397,6 +1401,7 @@ input, textarea { caret-color: var(--st-accent); }
 .mv-mixer-row input[type="range"] { width: 100%; accent-color: var(--st-accent); }
 .mv-mixer-row.off input[type="range"] { opacity: .45; }
 .mv-mixer-pct { text-align: right; font-size: 11px; color: var(--st-muted); }
+.mv-mixer-pct.boost { color: var(--st-accent, #f5a524); }
 .mv-mixer-note { margin: 6px 4px 2px; color: var(--st-muted); font-size: 11px; line-height: 1.4; }
 
 /* Match view layout: hide sections and resize the player / side panel

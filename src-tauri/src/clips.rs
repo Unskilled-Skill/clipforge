@@ -1830,13 +1830,34 @@ fn drop_overlapping_tracks(keep: &mut Vec<(u32, f32)>, roles: &[String]) {
     }
 }
 
+/// The audio half of the selection filter graph: each kept track at its
+/// gain, several summed with amix (normalize=0 keeps the chosen levels).
+/// A boost past 100% gets a limiter (auto-level off, so it only catches
+/// peaks) so a quiet track turned up can't clip.
+fn selection_audio_filter(keep: &[(u32, f32)]) -> String {
+    let limit = if keep.iter().any(|(_, g)| *g > 1.0) { ",alimiter=limit=0.97:level=0" } else { "" };
+    match keep.len() {
+        0 => String::new(),
+        1 => format!(";[0:a:{}]volume={:.2}{limit}[aout]", keep[0].0, keep[0].1),
+        n => {
+            let mut chains = String::new();
+            for (idx, (t, g)) in keep.iter().enumerate() {
+                chains.push_str(&format!(";[0:a:{t}]volume={g:.2}[ga{idx}]"));
+            }
+            let labels: String = (0..n).map(|i| format!("[ga{i}]")).collect();
+            format!("{chains};{labels}amix=inputs={n}:normalize=0{limit}[aout]")
+        }
+    }
+}
+
 fn selection_audio_tracks(audio_tracks:Option<Vec<(u32,f32)>>,count:u32,roles:&[String])->Vec<(u32,f32)>{
     let default_audio = audio_tracks.is_none();
     let mut keep: Vec<(u32, f32)> = audio_tracks
         .unwrap_or_default()
         .into_iter()
         .filter(|(t, _)| *t < count)
-        .map(|(t, g)| (t, g.clamp(0.0, 4.0)))
+        // The sliders stop at 200%.
+        .map(|(t, g)| (t, if g.is_finite() { g.clamp(0.0, 2.0) } else { 1.0 }))
         .collect();
     keep.sort_by_key(|(t, _)| *t);
     keep.dedup_by_key(|(t, _)| *t);
@@ -1925,18 +1946,7 @@ pub async fn encode_selection_job(app:&AppHandle,input:&str,start:f64,end:f64,au
     // One filter graph does both the video scale and the audio: each kept
     // track gets its gain applied, then multiple get summed with amix
     // (normalize=0 keeps the chosen levels instead of re-normalizing).
-    let audio_filter = match keep.len() {
-        0 => String::new(),
-        1 => format!(";[0:a:{}]volume={:.2}[aout]", keep[0].0, keep[0].1),
-        n => {
-            let mut chains = String::new();
-            for (idx, (t, g)) in keep.iter().enumerate() {
-                chains.push_str(&format!(";[0:a:{t}]volume={g:.2}[ga{idx}]"));
-            }
-            let labels: String = (0..n).map(|i| format!("[ga{i}]")).collect();
-            format!("{chains};{labels}amix=inputs={n}:normalize=0[aout]")
-        }
-    };
+    let audio_filter = selection_audio_filter(&keep);
     let encoder = best_h264_encoder(&ffmpeg);
     let target_bytes = (target_mb * 1024.0 * 1024.0) as u64;
 
@@ -2677,6 +2687,19 @@ mod audit_regressions {
         assert!(selection_audio_tracks(Some(vec![]),3,&roles).is_empty());
         assert_eq!(selection_audio_tracks(None,3,&roles),vec![(0,1.0)]);
         assert_eq!(selection_audio_tracks(Some(vec![(0,1.0),(1,0.5),(1,0.5)]),3,&roles),vec![(1,0.5)]);
+        assert_eq!(selection_audio_tracks(Some(vec![(1,9.0)]),3,&roles),vec![(1,2.0)]);
+        assert_eq!(selection_audio_tracks(Some(vec![(1,f32::NAN)]),3,&roles),vec![(1,1.0)]);
+    }
+
+    #[test]
+    fn selection_audio_filter_limits_only_boosts() {
+        assert_eq!(selection_audio_filter(&[]), "");
+        assert_eq!(selection_audio_filter(&[(1, 0.5)]), ";[0:a:1]volume=0.50[aout]");
+        assert_eq!(selection_audio_filter(&[(1, 1.5)]), ";[0:a:1]volume=1.50,alimiter=limit=0.97:level=0[aout]");
+        assert_eq!(
+            selection_audio_filter(&[(1, 1.0), (4, 2.0)]),
+            ";[0:a:1]volume=1.00[ga0];[0:a:4]volume=2.00[ga1];[ga0][ga1]amix=inputs=2:normalize=0,alimiter=limit=0.97:level=0[aout]"
+        );
     }
 
 }

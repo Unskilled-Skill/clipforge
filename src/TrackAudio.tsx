@@ -19,7 +19,7 @@
 import { useEffect, useRef, type RefObject } from "react";
 import { convertFileSrc } from "./tauri-shim";
 import { playerLog } from "./player-diag";
-import { clampGain, MediaPool } from "./track-playback";
+import { Booster, MediaPool } from "./track-playback";
 
 type TrackList = { length: number; [i: number]: { enabled: boolean } };
 export const tracksOf = (el: HTMLMediaElement | null) => (el as unknown as { audioTracks?: TrackList } | null)?.audioTracks;
@@ -29,7 +29,7 @@ export function TrackAudio({ video, path, tracks, gain }: {
   path: string;
   /** Stream indices to hear. */
   tracks: number[];
-  /** Volume per track, 0-1 (missing: full). */
+  /** Volume per track, 0-2 (missing: 100%; above 1 boosts through Web Audio). */
   gain?: Record<number, number>;
 }) {
   // Elements soloed to their track; until then they stay silent.
@@ -37,11 +37,18 @@ export function TrackAudio({ video, path, tracks, gain }: {
   const gainRef = useRef(gain);
   gainRef.current = gain;
   const pool = useRef<MediaPool<HTMLAudioElement> | null>(null);
+  // Boosts past 100%: one Web Audio graph per element, built on first boost.
+  const boost = useRef(new Booster<HTMLAudioElement>());
 
   function applyVolumes() {
     for (const [track, el] of pool.current?.entries() ?? []) {
-      el.volume = soloed.current.has(el) ? clampGain(gainRef.current?.[track]) : 0;
+      boost.current.set(el, soloed.current.has(el) ? gainRef.current?.[track] : 0);
     }
+  }
+  // Drop the graphs of elements the pool let go.
+  function releaseGone() {
+    const live = new Set(pool.current?.all() ?? []);
+    boost.current.releaseWhere((el) => !live.has(el));
   }
 
   // The video stays silent while this plays its tracks.
@@ -58,6 +65,8 @@ export function TrackAudio({ video, path, tracks, gain }: {
     const p = new MediaPool<HTMLAudioElement>((track) => {
       const el = document.createElement("audio");
       el.preload = "auto";
+      // CORS, or a boost through Web Audio would play silence.
+      el.crossOrigin = "anonymous";
       el.volume = 0;
       el.addEventListener("loadedmetadata", () => solo(el, track), { once: true });
       el.addEventListener("error", () => playerLog("audio", `track ${track} error ${el.error?.code}: ${el.error?.message ?? ""}`));
@@ -65,13 +74,18 @@ export function TrackAudio({ video, path, tracks, gain }: {
       return el;
     });
     pool.current = p;
-    return () => { p.releaseAll(); if (pool.current === p) pool.current = null; };
+    return () => {
+      p.releaseAll();
+      if (pool.current === p) pool.current = null;
+      releaseGone();
+    };
   }, [path]);
 
   // Heard tracks → elements (made once per track, released when unheard).
   const trackKey = [...new Set(tracks)].sort((a, b) => a - b).join(",");
   useEffect(() => {
     pool.current?.sync(trackKey ? trackKey.split(",").map(Number) : []);
+    releaseGone();
     applyVolumes();
   }, [trackKey, path]);
   // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -104,7 +118,7 @@ export function TrackAudio({ video, path, tracks, gain }: {
         if (force || Math.abs(el.currentTime - v.currentTime) > 0.2) el.currentTime = v.currentTime;
       }
     };
-    const play = () => { align(true); for (const el of all()) if (el.paused) void el.play().catch(() => {}); };
+    const play = () => { boost.current.resume(); align(true); for (const el of all()) if (el.paused) void el.play().catch(() => {}); };
     const pause = () => { for (const el of all()) el.pause(); };
     // Seek once the video has landed, not on every step of a drag.
     const seeked = () => align(true);

@@ -14,7 +14,7 @@ const rec=['mix','game','voice','mic'];
 test('match mix maps roles to streams with gains and drops a doubled mix',()=>{
  const m=mixStreams({heard:['mix','game','voice'],gain:{voice:0.3,game:2}},rec);
  assert.deepEqual([...m.keep],[1,2]);
- assert.deepEqual(m.gain,{0:1,1:1,2:0.3,3:1});
+ assert.deepEqual(m.gain,{0:1,1:2,2:0.3,3:1});
 });
 test('match mix falls back to the mix when no heard role exists here',()=>{
  assert.deepEqual([...mixStreams({heard:['desktop'],gain:{}},rec).keep],[0]);
