@@ -1778,6 +1778,13 @@ button.kill-count:hover { background: rgba(240, 96, 95, 0.24); }
 .share-card { gap: 8px; }
 .share-buttons { display: flex; gap: 8px; flex-wrap: wrap; }
 .share-buttons .btn-trim { flex: 1 1 0; justify-content: center; }
+.share-buttons .btn-trim { flex-basis: calc(50% - 4px); white-space: nowrap; }
+.share-litterbox { display: flex; gap: 4px; flex: 1 1 calc(50% - 4px); min-width: 0; }
+.share-litterbox .btn-trim { flex: 1 1 auto; min-width: 0; white-space: nowrap; }
+.share-litterbox select { flex: 0 0 auto; width: auto; }
+.share-youtube { display: flex; gap: 6px; align-items: center; flex: 1 1 100%; min-width: 0; }
+.share-youtube .btn-trim { flex: 1 1 auto; min-width: 0; }
+.share-check { display: flex; align-items: center; gap: 4px; font-size: var(--text-xs); color: var(--text-secondary); white-space: nowrap; }
 .share-paste input { flex: 1 1 auto; min-width: 0; }
 .share-links { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 4px; }
 .share-links li { display: flex; align-items: center; gap: 8px; font-size: var(--text-xs); }

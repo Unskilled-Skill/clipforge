@@ -50,6 +50,15 @@ export interface Settings {
   reduce_motion?: boolean;
   backup_dir: string;
   catbox_userhash: string;
+  /** Cloudflare R2 share target (S3 API); all five set = enabled. */
+  r2_account_id?: string;
+  r2_access_key_id?: string;
+  r2_secret?: string;
+  r2_bucket?: string;
+  /** Public base URL of the bucket (r2.dev or custom domain). */
+  r2_public_url?: string;
+  /** Litterbox link lifetime. */
+  litterbox_expiry?: "1h" | "12h" | "24h" | "72h";
   auto_clip: boolean;
   auto_clip_delay_s: number;
   auto_clip_min_kills: number;

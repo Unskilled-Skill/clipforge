@@ -115,6 +115,9 @@ function GameMark({ game, icons }: { game: string; icons: Record<string, string>
 // older clips used a 3-track (mix/desktop/mic) or 2-track layout. Guessing
 // from the count keeps the labels matching the real audio per track.
 type ShareLink = { host: string; url: string; start: number; end: number; at: number };
+type LinkHost = "r2" | "litterbox" | "catbox";
+type AssistedHost = "streamable" | "youtube";
+const LINK_HOST_NAME: Record<LinkHost, string> = { r2: "R2", litterbox: "Litterbox", catbox: "Catbox" };
 
 
 function App() {
@@ -330,11 +333,13 @@ function App() {
   // Which job the percentage belongs to: "export", "share", "upload", …
   const [exportLabel, setExportLabel] = useState<string | null>(null);
   // Share-as-link: the running job, this clip's saved links, and the
-  // Streamable link field shown after the file is prepared.
-  const [sharing, setSharing] = useState<"catbox" | "streamable" | null>(null);
+  // Link field shown after a Streamable/YouTube file is prepared.
+  const [sharing, setSharing] = useState<LinkHost | AssistedHost | null>(null);
   const [shareLinks, setShareLinks] = useState<ShareLink[]>([]);
-  const [streamableReady, setStreamableReady] = useState(false);
-  const [streamableUrl, setStreamableUrl] = useState("");
+  /** Assisted host waiting for its link to be pasted back. */
+  const [pasteHost, setPasteHost] = useState<AssistedHost | null>(null);
+  const [pasteUrl, setPasteUrl] = useState("");
+  const [youtube1440, setYoutube1440] = useState(true);
   const [sortBy, setSortBy] = useState<"newest" | "oldest" | "sessions" | "largest" | "longest" | "name" | "kills">(
     "newest"
   );
@@ -1716,8 +1721,8 @@ function App() {
 
   // Load the links already made for the open clip.
   useEffect(() => {
-    setStreamableReady(false);
-    setStreamableUrl("");
+    setPasteHost(null);
+    setPasteUrl("");
     if (!selected) {
       setShareLinks([]);
       return;
@@ -1726,6 +1731,13 @@ function App() {
       .then(setShareLinks)
       .catch(() => setShareLinks([]));
   }, [selected]);
+
+  const r2Ready = !!settings && [settings.r2_account_id, settings.r2_access_key_id, settings.r2_secret, settings.r2_bucket, settings.r2_public_url].every((v) => (v ?? "").trim());
+  function shareLabel(host: LinkHost, idle: string) {
+    if (sharing !== host) return idle;
+    const pct = exportPct != null ? Math.round(exportPct) + "%" : "";
+    return exportLabel === "upload" ? `uploading… ${pct}` : `making HD copy… ${pct}`;
+  }
 
   function shareArgs() {
     return {
@@ -1736,51 +1748,62 @@ function App() {
     };
   }
 
-  async function shareCatbox() {
+  /** Upload the selection (H.264 copy) to a link host and copy the link. */
+  async function shareTo(host: LinkHost) {
     if (!selected || trimEnd <= trimStart) return;
-    setSharing("catbox");
+    setSharing(host);
     setError(null);
     try {
-      await invoke<string>("share_catbox", shareArgs());
+      const args = host === "litterbox" ? { ...shareArgs(), expiry: settings?.litterbox_expiry ?? "72h" } : shareArgs();
+      await invoke<string>(`share_${host}`, args);
       setShareLinks(await invoke<ShareLink[]>("list_share_links", { input: selected.path }));
       showToast("Link copied — paste it anywhere, it plays in Discord");
     } catch (e) {
-      setError(`Could not upload to Catbox. Check your connection and optional account key in Sharing settings, then try again. Details: ${String(e)}`);
+      setError(`Could not upload to ${LINK_HOST_NAME[host]}. Details: ${String(e)}`);
     } finally {
       setSharing(null);
       setExportPct(null);
     }
   }
 
-  async function shareStreamable() {
+  /** Prepare the file, open the host's upload page, then wait for the link. */
+  async function shareAssisted(host: AssistedHost) {
     if (!selected || trimEnd <= trimStart) return;
-    setSharing("streamable");
+    setSharing(host);
     setError(null);
     try {
-      await invoke<string>("share_streamable", shareArgs());
-      setStreamableReady(true);
-      showToast("Drag the highlighted file onto streamable.com");
+      if (host === "youtube") await invoke<string>("share_youtube", { ...shareArgs(), upscale1440: youtube1440 });
+      else await invoke<string>("share_streamable", shareArgs());
+      setPasteHost(host);
+      setPasteUrl("");
+      showToast(host === "youtube" ? "Drag the highlighted file onto YouTube, set it to Unlisted" : "Drag the highlighted file onto streamable.com");
     } catch (e) {
-      setError(`Could not prepare the Streamable upload. Check free disk space and that your browser can open, then try again. Details: ${String(e)}`);
+      const name = host === "youtube" ? "YouTube" : "Streamable";
+      setError(`Could not prepare the ${name} upload. Check free disk space and that your browser can open, then try again. Details: ${String(e)}`);
     } finally {
       setSharing(null);
       setExportPct(null);
     }
   }
 
-  async function saveStreamableLink() {
-    if (!selected) return;
+  async function savePastedLink() {
+    if (!selected || !pasteHost) return;
+    const url = pasteUrl.trim();
+    if (pasteHost === "youtube" && !/^https:\/\/(www\.|m\.)?(youtube\.com|youtu\.be)\//.test(url)) {
+      setError("That doesn't look like a YouTube link (youtube.com or youtu.be).");
+      return;
+    }
     try {
       await invoke("save_share_link", {
         input: selected.path,
-        host: "streamable",
-        url: streamableUrl,
+        host: pasteHost,
+        url,
         start: trimStart,
         end: trimEnd,
       });
       setShareLinks(await invoke<ShareLink[]>("list_share_links", { input: selected.path }));
-      setStreamableReady(false);
-      setStreamableUrl("");
+      setPasteHost(null);
+      setPasteUrl("");
     } catch (e) {
       setError(String(e));
     }
@@ -3213,49 +3236,91 @@ function App() {
               <section className="export-card share-card">
                 <h2 className="export-title">Share as link</h2>
                 <span className="field-hint">
-                  An HD copy of your selection. Anyone with the link can watch. catbox links don't
-                  expire; free Streamable links last 90 days.
+                  An HD H.264 copy of your selection that plays inline in Discord. R2 links are your own and
+                  never expire; Litterbox needs no setup but expires; free Streamable links last 90 days; YouTube unlisted is free and permanent.
                 </span>
                 <div className="share-buttons">
-                  <button className="btn-trim" onClick={shareCatbox} disabled={sharing !== null || exporting || trimEnd <= trimStart}>
+                  <button
+                    className="btn-trim"
+                    title={r2Ready ? "Upload to your Cloudflare R2 bucket" : "Set up R2 in Settings → Storage → Sharing"}
+                    onClick={() => void shareTo("r2")}
+                    disabled={!r2Ready || sharing !== null || exporting || trimEnd <= trimStart}
+                  >
                     <LinkSimple size={16} />
-                    {sharing === "catbox"
-                      ? exportLabel === "upload"
-                        ? `uploading… ${exportPct != null ? Math.round(exportPct) + "%" : ""}`
-                        : `making HD copy… ${exportPct != null ? Math.round(exportPct) + "%" : ""}`
-                      : "catbox.moe link"}
+                    {shareLabel("r2", r2Ready ? "R2" : "R2 · set up")}
+                  </button>
+                  <span className="share-litterbox">
+                    <button
+                      className="btn-trim"
+                      title="No account needed; the link expires"
+                      onClick={() => void shareTo("litterbox")}
+                      disabled={sharing !== null || exporting || trimEnd <= trimStart}
+                    >
+                      <LinkSimple size={16} />
+                      {shareLabel("litterbox", "Litterbox")}
+                    </button>
+                    <select
+                      aria-label="Litterbox link expires after"
+                      title="Link expires after"
+                      value={settings?.litterbox_expiry ?? "72h"}
+                      disabled={sharing !== null}
+                      onChange={(e) => settings && void saveSettings({ ...settings, litterbox_expiry: e.target.value as Settings["litterbox_expiry"] })}
+                    >
+                      {(["1h", "12h", "24h", "72h"] as const).map((t) => <option key={t} value={t}>{t}</option>)}
+                    </select>
+                  </span>
+                  <button className="btn-trim" onClick={() => void shareTo("catbox")} disabled={sharing !== null || exporting || trimEnd <= trimStart}>
+                    <LinkSimple size={16} />
+                    {shareLabel("catbox", "catbox.moe")}
                   </button>
                   <button
                     className="btn-trim"
                     title="Prepares the file and opens streamable.com — drag the file in there"
-                    onClick={shareStreamable}
+                    onClick={() => void shareAssisted("streamable")}
                     disabled={sharing !== null || exporting || trimEnd <= trimStart}
                   >
                     <ArrowSquareOut size={16} />
-                    {sharing === "streamable"
-                      ? `making HD copy… ${exportPct != null ? Math.round(exportPct) + "%" : ""}`
-                      : "Streamable"}
+                    {sharing === "streamable" ? `making HD copy… ${exportPct != null ? Math.round(exportPct) + "%" : ""}` : "Streamable"}
                   </button>
+                  <span className="share-youtube">
+                    <button
+                      className="btn-trim"
+                      title="Prepares the file and opens youtube.com/upload — drag the file in there"
+                      onClick={() => void shareAssisted("youtube")}
+                      disabled={sharing !== null || exporting || trimEnd <= trimStart}
+                    >
+                      <ArrowSquareOut size={16} />
+                      {sharing === "youtube" ? `making HD copy… ${exportPct != null ? Math.round(exportPct) + "%" : ""}` : "YouTube (unlisted)"}
+                    </button>
+                    <label className="share-check" title="YouTube gives 1440p uploads a better codec and bitrate">
+                      <input type="checkbox" checked={youtube1440} disabled={sharing !== null} onChange={(e) => setYoutube1440(e.target.checked)} />
+                      1440p
+                    </label>
+                  </span>
                 </div>
-                {streamableReady && (
+                {pasteHost && (
                   <form
                     className="set-row share-paste"
                     onSubmit={(e) => {
                       e.preventDefault();
-                      void saveStreamableLink();
+                      void savePastedLink();
                     }}
                   >
                     <input
                       className="mono"
-                      placeholder="Paste the Streamable link to keep it here"
-                      aria-label="Streamable share link" type="url" name="streamable-url" spellCheck={false} autoComplete="off"
-                      value={streamableUrl}
-                      onChange={(e) => setStreamableUrl(e.target.value)}
+                      placeholder={pasteHost === "youtube" ? "Paste the YouTube link to keep it here" : "Paste the Streamable link to keep it here"}
+                      aria-label={pasteHost === "youtube" ? "YouTube share link" : "Streamable share link"}
+                      type="url" name="share-url" spellCheck={false} autoComplete="off"
+                      value={pasteUrl}
+                      onChange={(e) => setPasteUrl(e.target.value)}
                     />
-                    <button className="btn-ghost" type="submit" disabled={!streamableUrl.trim()}>
+                    <button className="btn-ghost" type="submit" disabled={!pasteUrl.trim()}>
                       Save
                     </button>
                   </form>
+                )}
+                {pasteHost === "youtube" && (
+                  <span className="field-hint">Set visibility to Unlisted. HD takes a few minutes to process.</span>
                 )}
                 {shareLinks.length > 0 && (
                   <ul className="share-links">

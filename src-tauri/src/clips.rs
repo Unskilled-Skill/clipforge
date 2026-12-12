@@ -291,6 +291,21 @@ pub struct Settings {
     /// when catbox refuses anonymous uploads). Empty = anonymous.
     #[serde(default)]
     pub catbox_userhash: String,
+    /// Cloudflare R2 (S3 API) share target. All five must be set to use it.
+    #[serde(default)]
+    pub r2_account_id: String,
+    #[serde(default)]
+    pub r2_access_key_id: String,
+    #[serde(default)]
+    pub r2_secret: String,
+    #[serde(default)]
+    pub r2_bucket: String,
+    /// Public base URL of the bucket (r2.dev or custom domain).
+    #[serde(default)]
+    pub r2_public_url: String,
+    /// Litterbox link lifetime: 1h, 12h, 24h or 72h.
+    #[serde(default = "default_litterbox_expiry")]
+    pub litterbox_expiry: String,
     /// No longer read: kill detection always runs (per-game rules remain).
     /// Kept so older settings files still load and round-trip.
     #[serde(default)]
@@ -404,6 +419,10 @@ pub fn auto_clip_game_id(exe: &str) -> String {
     id.into()
 }
 
+fn default_litterbox_expiry() -> String {
+    "72h".into()
+}
+
 fn default_auto_clip_delay() -> f64 {
     8.0
 }
@@ -457,6 +476,12 @@ impl Default for Settings {
             reduce_motion: false,
             backup_dir: String::new(),
             catbox_userhash: String::new(),
+            r2_account_id: String::new(),
+            r2_access_key_id: String::new(),
+            r2_secret: String::new(),
+            r2_bucket: String::new(),
+            r2_public_url: String::new(),
+            litterbox_expiry: default_litterbox_expiry(),
             auto_clip: false,
             auto_clip_delay_s: default_auto_clip_delay(),
             auto_clip_min_kills: default_min_kills(),
@@ -1829,7 +1854,7 @@ pub async fn export_discord(
     let input_path = PathBuf::from(&input);
     let stem = input_path.file_stem().ok_or("bad input path")?.to_string_lossy().into_owned();
     let output = reserve_output(input_path.with_file_name(format!("{stem}_discord.mp4")))?;
-    let out = encode_selection(&app, &input, start, end, audio_tracks, target_mb, None, output, "export").await?;
+    let out = encode_selection(&app, &input, start, end, audio_tracks, target_mb, None, output, "export", None).await?;
     // Straight to Ctrl+V in Discord.
     let _ = copy_file_to_clipboard(&out);
     Ok(out)
@@ -1849,11 +1874,12 @@ pub async fn encode_selection(
     max_video_kbps: Option<f64>,
     output: PathBuf,
     label: &'static str,
+    out_height: Option<u32>,
 ) -> Result<String, String> {
-    encode_selection_job(app,input,start,end,audio_tracks,target_mb,max_video_kbps,output,label,None).await
+    encode_selection_job(app,input,start,end,audio_tracks,target_mb,max_video_kbps,output,label,None,out_height).await
 }
 #[allow(clippy::too_many_arguments)]
-pub async fn encode_selection_job(app:&AppHandle,input:&str,start:f64,end:f64,audio_tracks:Option<Vec<(u32,f32)>>,target_mb:f64,max_video_kbps:Option<f64>,output:PathBuf,label:&'static str,job:Option<crate::export_jobs::Control>) -> Result<String,String> {
+pub async fn encode_selection_job(app:&AppHandle,input:&str,start:f64,end:f64,audio_tracks:Option<Vec<(u32,f32)>>,target_mb:f64,max_video_kbps:Option<f64>,output:PathBuf,label:&'static str,job:Option<crate::export_jobs::Control>,out_height:Option<u32>) -> Result<String,String> {
     if let Some(job)=&job { job.check()?; }
     let input = input.to_string();
     let ffmpeg = find_ffmpeg().ok_or("ffmpeg not found")?;
@@ -1912,7 +1938,12 @@ pub async fn encode_selection_job(app:&AppHandle,input:&str,start:f64,end:f64,au
         let (ffmpeg, input, output, app) = (ffmpeg.clone(), input.clone(), output.clone(), app.clone());
         move |video_kbps: f64| -> Result<u64, String> {
             // Cap height at 720p when the bitrate is starved, else keep 1080p.
-            let scale = if video_kbps < 2500.0 { "scale=-2:720" } else { "scale=-2:1080" };
+            // A fixed height (YouTube 1440p upscale) overrides that.
+            let scale = match out_height {
+                Some(h) => format!("scale=-2:{h}:flags=lanczos"),
+                None if video_kbps < 2500.0 => "scale=-2:720".to_string(),
+                None => "scale=-2:1080".to_string(),
+            };
             let mut cmd = ffmpeg_cmd(&ffmpeg);
             cmd.args(["-hide_banner", "-y", "-nostats", "-progress", "pipe:1"])
                 .args(["-ss", &format!("{start:.2}"), "-to", &format!("{end:.2}"), "-i", &input])

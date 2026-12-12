@@ -124,6 +124,7 @@ pub async fn render_export_job(app: AppHandle, request: Request) -> Result<Strin
         output.clone(),
         "export",
         Some(control),
+        None,
     )
     .await;
     drop(processing);

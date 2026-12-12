@@ -40,6 +40,12 @@ const mockSettings = {
   max_storage_gb: 100,
   backup_dir: "F:/My Drive/Media/Clips",
   catbox_userhash: "",
+  r2_account_id: "",
+  r2_access_key_id: "",
+  r2_secret: "",
+  r2_bucket: "",
+  r2_public_url: "",
+  litterbox_expiry: "72h",
   auto_clip: false,
   auto_clip_delay_s: 8,
   auto_clip_min_kills: 1,
@@ -296,7 +302,12 @@ async function mockInvoke(cmd: string, _args?: Record<string, unknown>): Promise
       return [{ host: "catbox", url: "https://files.catbox.moe/abc123.mp4", start: 0, end: 30, at: 0 }];
     case "share_catbox":
       return "https://files.catbox.moe/abc123.mp4";
+    case "share_litterbox":
+      return "https://litter.catbox.moe/abc123.mp4";
+    case "share_r2":
+      return "https://pub-0123.r2.dev/clipforge/1765500000-clip.mp4";
     case "share_streamable":
+    case "share_youtube":
     case "save_share_link":
     case "copy_link":
       return null;

@@ -445,6 +445,52 @@ function BackupSettings(props: { settings: Settings; saveSettings: (s: Settings)
   );
 }
 
+type R2Field = "r2_account_id" | "r2_access_key_id" | "r2_secret" | "r2_bucket" | "r2_public_url";
+const R2_FIELDS: { key: R2Field; label: string; placeholder: string; secret?: boolean }[] = [
+  { key: "r2_account_id", label: "Account ID", placeholder: "32-character id from the R2 overview" },
+  { key: "r2_access_key_id", label: "Access Key ID", placeholder: "From the API token" },
+  { key: "r2_secret", label: "Secret Access Key", placeholder: "From the API token", secret: true },
+  { key: "r2_bucket", label: "Bucket", placeholder: "clips" },
+  { key: "r2_public_url", label: "Public URL", placeholder: "https://pub-xxxx.r2.dev or your domain" },
+];
+
+/// Cloudflare R2: the recommended share host (free, full quality, no expiry).
+function R2Settings(props: { settings: Settings; saveSettings: (s: Settings) => Promise<void> }) {
+  const { settings, saveSettings } = props;
+  const read = () => Object.fromEntries(R2_FIELDS.map((f) => [f.key, settings[f.key] ?? ""])) as Record<R2Field, string>;
+  const [draft, setDraft] = useState(read);
+  useEffect(() => setDraft(read()), [settings.r2_account_id, settings.r2_access_key_id, settings.r2_secret, settings.r2_bucket, settings.r2_public_url]);
+  const ready = R2_FIELDS.every((f) => (settings[f.key] ?? "").trim());
+  return (
+    <div className="set-col">
+      <span className="field-label">Cloudflare R2 {ready ? "· ready" : "(recommended)"}</span>
+      {R2_FIELDS.map((f) => (
+        <label key={f.key} className="set-col">
+          <span className="field-hint">{f.label}</span>
+          <input
+            className="mono"
+            type={f.secret ? "password" : "text"} name={f.key.replace(/_/g, "-")} spellCheck={false}
+            autoComplete="off"
+            placeholder={f.placeholder}
+            value={draft[f.key]}
+            onChange={(e) => setDraft({ ...draft, [f.key]: e.target.value })}
+            onBlur={() => {
+              const v = draft[f.key].trim();
+              if (v !== (settings[f.key] ?? "")) saveSettings({ ...settings, [f.key]: v });
+            }}
+          />
+        </label>
+      ))}
+      <span className="field-hint">
+        Free up to 10 GB, no bandwidth fees, links never expire. Cloudflare dashboard → R2 → Create bucket;
+        in the bucket's Settings turn on the r2.dev public URL (or connect a domain) and paste it above.
+        Then R2 → Manage API tokens → Create token with Object Read &amp; Write for that bucket, and copy the
+        Account ID, Access Key ID and Secret here.
+      </span>
+    </div>
+  );
+}
+
 function CatboxSettings(props: { settings: Settings; saveSettings: (s: Settings) => Promise<void> }) {
   const { settings, saveSettings } = props;
   const [draft, setDraft] = useState(settings.catbox_userhash);
@@ -1733,6 +1779,7 @@ export function SettingsPage(props: {
         </section>
             <section id="settings-sharing" className="advanced-section" aria-labelledby="sharing-title">
               <h2 id="sharing-title" className="set-head-title">Sharing</h2>
+              <R2Settings settings={settings} saveSettings={saveSettings} />
               <CatboxSettings settings={settings} saveSettings={saveSettings} />
             </section>
           </div>
