@@ -73,3 +73,20 @@ export function curateClip(
       .filter((t) => t >= 0 && t <= end - start),
   };
 }
+/** Seconds as m:ss.s, rounded to a tenth (35.822266 -> "0:35.8"). */
+export function formatClipTime(seconds: number): string {
+  const tenths = Math.round(Math.max(0, seconds) * 10);
+  const m = Math.floor(tenths / 600);
+  const s = (tenths % 600) / 10;
+  return `${m}:${s.toFixed(1).padStart(4, "0")}`;
+}
+/** Parses "m:ss.s", "h:mm:ss.s" or plain seconds; NaN when malformed. */
+export function parseClipTime(text: string): number {
+  const parts = text.trim().split(":");
+  if (parts.length > 3 || !parts.every((p) => /^\d+(\.\d*)?$|^\.\d+$/.test(p)))
+    return NaN;
+  const nums = parts.map(Number);
+  if (nums.slice(1).some((n) => n >= 60)) return NaN;
+  const total = nums.reduce((acc, n) => acc * 60 + n, 0);
+  return Math.round(total * 1000) / 1000;
+}

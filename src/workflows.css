@@ -166,7 +166,7 @@
   overflow: auto;
 }
 .highlight-range { display: flex; align-items: flex-end; gap: 6px; width: 100%; }
-.highlight-range > span { padding-bottom: 6px; color: var(--text-secondary); }
+.highlight-caption { width: 100%; margin: 0; padding-left: 22px; font-size: 11px; color: var(--text-secondary); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .highlight-actions label {
   display: flex;
   flex-direction: column;

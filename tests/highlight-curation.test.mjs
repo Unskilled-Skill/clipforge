@@ -3,6 +3,8 @@ import assert from "node:assert/strict";
 import {
   checkedRange,
   curateClip,
+  formatClipTime,
+  parseClipTime,
   highlightKey,
   readDecisions,
 } from "../src/highlight-curation.ts";
@@ -53,4 +55,21 @@ test("invalid saved choices are ignored and dismissal can be restored without lo
   const restored = { ...decisions.good, dismissed: false };
   assert.deepEqual(restored.range, [12, 18]);
   assert.equal(restored.dismissed, false);
+});
+
+test("clip times format as m:ss.s rounded to a tenth", () => {
+  assert.equal(formatClipTime(0), "0:00.0");
+  assert.equal(formatClipTime(35.822266), "0:35.8");
+  assert.equal(formatClipTime(59.96), "1:00.0");
+  assert.equal(formatClipTime(125.04), "2:05.0");
+  assert.equal(formatClipTime(3725.5), "62:05.5");
+});
+test("clip times parse from m:ss.s, h:mm:ss or plain seconds", () => {
+  assert.equal(parseClipTime("35.8"), 35.8);
+  assert.equal(parseClipTime(" 0:35.8 "), 35.8);
+  assert.equal(parseClipTime("2:05"), 125);
+  assert.equal(parseClipTime("1:02:05.5"), 3725.5);
+  assert.equal(parseClipTime(formatClipTime(35.822266)), 35.8);
+  for (const bad of ["", "abc", "1:", ":5", "1:75", "-3", "1:2:3:4", "1e3"])
+    assert.ok(Number.isNaN(parseClipTime(bad)), bad);
 });
