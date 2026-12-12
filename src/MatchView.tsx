@@ -9,6 +9,7 @@ import { formatDate } from "./format-date";
 import { ArrowLeft, ArrowsIn, ArrowsOut, CornersOut, CaretLeft, CaretRight, Crosshair, FilmStrip, Pause, Play, Scissors, ShareNetwork, SkipBack, SkipForward, SpeakerHigh, SpeakerSlash, Star, User, Layout } from "@phosphor-icons/react";
 import { convertFileSrc, invoke, isTauri } from "./tauri-shim";
 import { HighlightStrip } from "./HighlightStrip";
+import { assistHighlights } from "./session-playback";
 import { matchPlayerFacts, withoutResult } from "./match-presentation";
 import { ChampionIcon } from "./champion-icon";
 import { matchesHighlightSearch } from "./clip-presentation";
@@ -37,6 +38,8 @@ export type MatchClip = {
   range?: [number, number];
   markerTimes?: number[];
   posterAt?: number;
+  /** A virtual highlight of our assists (League), shown in its own tab. */
+  assist?: boolean;
 };
 
 export type MatchRun = {
@@ -103,9 +106,13 @@ export function MatchView({ runs, initialRun, game, icon, starred, onStar, onEdi
   const [decisions,setDecisions]=useState<Record<string,Decision>>(()=>{try{return readDecisions(localStorage.getItem('clipforge.highlightDecisions'));}catch{return {};}});
   const [curationError,setCurationError]=useState('');
   const saveDecision=(next:Record<string,Decision>)=>{try{localStorage.setItem('clipforge.highlightDecisions',JSON.stringify(next));setDecisions(next);setCurationError('');setPicked(0);}catch(e){setCurationError('Could not save highlight choices: '+String(e));}};
-  const hidden=rawClips.filter(c=>!c.full&&decisions[highlightKey(c)]?.dismissed);
   const restore=()=>{const next={...decisions};for(const c of hidden)next[highlightKey(c)]={...next[highlightKey(c)],dismissed:false};saveDecision(next);};
-  const allClips=useMemo(()=>alignGeneratedHighlights(rawClips,markers),[rawClips,markers]);
+  // Deaths, assists and revives come on the game's clock; without one they can't be placed.
+  const moments = useMemo(() => run?.moments ?? (run?.clockStart == null ? [] : matchMoments([{ clock_start: run.clockStart / 1000, player_stats: run.playerStats }])), [run]);
+  // Assists (League) become their own virtual highlights, kept in a separate tab.
+  const allClips=useMemo(()=>[...alignGeneratedHighlights(rawClips,markers),...assistHighlights(rawClips.find(c=>c.full),moments)],[rawClips,markers,moments]);
+  const hidden=allClips.filter(c=>!c.full&&decisions[highlightKey(c)]?.dismissed);
+  const [highlightTab, setHighlightTab] = useState<"kills" | "assists">("kills");
   const clips = useMemo(() => allClips.filter(c=>c.full||!decisions[highlightKey(c)]?.dismissed).map(c=>curateClip(c,decisions[highlightKey(c)],(()=>{const original=rawClips.find(r=>r.full&&r.clip.path===c.clip.path)??rawClips.find(r=>r.id===c.id&&r.clip.path===c.clip.path)??c;return(original.end-original.start)/1000;})())), [allClips,decisions,rawClips]);
   const video = useRef<HTMLVideoElement>(null);
   const side = useRef<HTMLElement>(null);
@@ -313,8 +320,6 @@ export function MatchView({ runs, initialRun, game, icon, starred, onStar, onEdi
   // game. Others count minutes from the first clip.
   const zero = run?.clockStart ?? span.start;
   const gameClock = (ms: number) => mmss(Math.max(0, (ms - zero) / 1000));
-  // Deaths, assists and revives come on the game's clock; without one they can't be placed.
-  const moments = run?.moments ?? (run?.clockStart == null ? [] : matchMoments([{ clock_start: run.clockStart / 1000, player_stats: run.playerStats }]));
 
   function choose(index: number, at = 0, play = false) {
     if (!clips[index]) return;
@@ -347,7 +352,7 @@ export function MatchView({ runs, initialRun, game, icon, starred, onStar, onEdi
   function jump(dir: 1 | -1) {
     if (!full) return choose(Math.max(0, Math.min(clips.length - 1, picked + dir)), 0, !video.current?.paused);
     const at = full.start + (video.current?.currentTime ?? now) * 1000;
-    const parts = clips.map((c, i) => ({ c, i })).filter(({ c }) => c !== full);
+    const parts = clips.map((c, i) => ({ c, i })).filter(({ c }) => c !== full && !c.assist);
     const target = dir > 0 ? parts.find(({ c }) => c.start > at + 500) : [...parts].reverse().find(({ c }) => c.start < at - 2000);
     if (target) choose(target.i, 0, !video.current?.paused);
   }
@@ -456,11 +461,18 @@ export function MatchView({ runs, initialRun, game, icon, starred, onStar, onEdi
     requestAnimationFrame(() => side.current?.querySelector<HTMLElement>(".current")?.scrollIntoView({ block: "nearest" }));
   }
   // Highlight entries retain their original playback indices.
-  const parts = clips.map((c, i) => ({ c, i })).filter(({ c }) => c !== full);
-  const browsable = parts.length ? parts : clips.map((c, i) => ({ c, i }));
-  const visibleIndices = new Set(browsable.filter(({ c }) => matchesHighlightSearch(c.clip.name, c.title, (c.markerTimes ?? markers[c.clip.path])?.length ?? 0, highlightSearch, multikillsOnly, run.clockStart ? `${gameClock(c.start)} in game` : clock(c.start))).map(({ i }) => i));
+  const parts = clips.map((c, i) => ({ c, i })).filter(({ c }) => c !== full && !c.assist);
+  const browsable = parts.length ? parts : clips.map((c, i) => ({ c, i })).filter(({ c }) => !c.assist);
+  const assistParts = clips.map((c, i) => ({ c, i })).filter(({ c }) => c.assist);
+  const showAssists = highlightTab === "assists" && assistParts.length > 0;
+  const shown = showAssists ? assistParts : browsable;
+  const multiOnly = multikillsOnly && !showAssists;
+  const matching = (list: { c: MatchClip; i: number }[], multi: boolean) => new Set(list.filter(({ c }) => matchesHighlightSearch(c.clip.name, c.title, (c.markerTimes ?? markers[c.clip.path])?.length ?? 0, highlightSearch, multi, run.clockStart ? `${gameClock(c.start)} in game` : clock(c.start))).map(({ i }) => i));
+  // Ranges on the timeline follow the open tab; kill pins follow the kill highlights.
+  const visibleIndices = matching(shown, multiOnly);
+  const killIndices = showAssists ? matching(browsable, multikillsOnly) : visibleIndices;
   const filtering = highlightSearch.trim().length > 0 || multikillsOnly;
-  const overviewKills = kills.filter(k => !filtering || (k.highlightIndex != null ? visibleIndices.has(k.highlightIndex) : !parts.length && visibleIndices.has(k.i)));
+  const overviewKills = kills.filter(k => !filtering || (k.highlightIndex != null ? killIndices.has(k.highlightIndex) : !parts.length && killIndices.has(k.i)));
 
   return (
     <section ref={root} aria-label={`${game} match`}
@@ -746,13 +758,14 @@ export function MatchView({ runs, initialRun, game, icon, starred, onStar, onEdi
           choose(index, full ? offset : Math.max(0, offset), playing);
         }} onSeek={seekMatch} />
       {curationError&&<p className="curation-error" role="alert">{curationError}</p>}
-      <HighlightStrip onDismiss={c=>saveDecision({...decisions,[highlightKey(c)]:{...decisions[highlightKey(c)],dismissed:true}})} onAdjust={(c,range)=>saveDecision({...decisions,[highlightKey(c)]:{...decisions[highlightKey(c)],range}})} sourceDuration={c=>{const source=rawClips.find(p=>p.full&&p.clip.path===c.clip.path);return source?(source.end-source.start)/1000:(rawClips.find(p=>highlightKey(p)===highlightKey(c))!.end-rawClips.find(p=>highlightKey(p)===highlightKey(c))!.start)/1000;}} key={run.key} clips={browsable}
+      <HighlightStrip onDismiss={c=>saveDecision({...decisions,[highlightKey(c)]:{...decisions[highlightKey(c)],dismissed:true}})} onAdjust={(c,range)=>saveDecision({...decisions,[highlightKey(c)]:{...decisions[highlightKey(c)],range}})} sourceDuration={c=>{const source=rawClips.find(p=>p.full&&p.clip.path===c.clip.path);return source?(source.end-source.start)/1000:(rawClips.find(p=>highlightKey(p)===highlightKey(c))!.end-rawClips.find(p=>highlightKey(p)===highlightKey(c))!.start)/1000;}} key={run.key} clips={shown}
+        tab={assistParts.length ? { assists: showAssists, kills: browsable.filter(({ c }) => !c.full).length, assistCount: assistParts.length, onChange: (assists) => setHighlightTab(assists ? "assists" : "kills") } : undefined}
         activeIndex={activeIdx} nowAt={nowAt} markers={markers}
-        search={highlightSearch} multikillsOnly={multikillsOnly} onSearchChange={setHighlightSearch} onMultikillsOnlyChange={setMultikillsOnly}
+        search={highlightSearch} multikillsOnly={multiOnly} onSearchChange={setHighlightSearch} onMultikillsOnlyChange={setMultikillsOnly}
         timeLabel={(ms) => run.clockStart ? `${gameClock(ms)} in game` : clock(ms)}
         actions={<>
           {hidden.length>0&&<button type="button" onClick={restore}>Restore {hidden.length} dismissed</button>}
-          {onMontage&&parts.length>=2&&<button type="button" title={`Queue a montage of ${parts.length} highlights`} onClick={()=>onMontage(parts.map(p=>p.c))}><FilmStrip size={13} /> Montage</button>}
+          {onMontage&&!showAssists&&parts.length>=2&&<button type="button" title={`Queue a montage of ${parts.length} highlights`} onClick={()=>onMontage(parts.map(p=>p.c))}><FilmStrip size={13} /> Montage</button>}
         </>}
         onChoose={(index, at = 0) => choose(index, at, true)} />
     </section>

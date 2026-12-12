@@ -8,9 +8,11 @@ import { matchesHighlightSearch } from "./clip-presentation";
 const duration = (seconds: number) => `${Math.floor(seconds / 60)}:${String(Math.floor(seconds % 60)).padStart(2, "0")}`;
 
 /** A sequence of highlights, rather than a compressed map of match time. */
-export function HighlightStrip({ clips, activeIndex, nowAt, markers, timeLabel, onChoose, search, multikillsOnly, onSearchChange, onMultikillsOnlyChange, onAdjust, onDismiss, sourceDuration, actions }: {
+export function HighlightStrip({ clips, activeIndex, nowAt, markers, timeLabel, onChoose, search, multikillsOnly, onSearchChange, onMultikillsOnlyChange, onAdjust, onDismiss, sourceDuration, actions, tab }: {
   /** Extra controls for the header (montage, restore). */
   actions?: ReactNode;
+  /** Kills / Assists tabs (League): assists live apart so they don't crowd the kills. */
+  tab?: { assists: boolean; kills: number; assistCount: number; onChange: (assists: boolean) => void };
   onAdjust:(c:MatchClip,r:[number,number])=>void; onDismiss:(c:MatchClip)=>void; sourceDuration:(c:MatchClip)=>number;
   clips: { c: MatchClip; i: number }[];
   activeIndex: number;
@@ -56,10 +58,16 @@ export function HighlightStrip({ clips, activeIndex, nowAt, markers, timeLabel, 
   return (
     <section className="mv-highlights" aria-label="Highlights">
       <div className="mv-highlights-head">
+        <div className="mv-highlights-title">
+        {tab && <div className="mv-highlight-tabs" role="tablist" aria-label="Highlight kind">
+          <button type="button" role="tab" aria-selected={!tab.assists} onClick={() => tab.onChange(false)}>Kills <small>{tab.kills}</small></button>
+          <button type="button" role="tab" aria-selected={tab.assists} onClick={() => tab.onChange(true)}>Assists <small>{tab.assistCount}</small></button>
+        </div>}
         <h2>Highlights <span role="status">{filtering ? `${visible.length} of ${clips.length}` : position >= 0 ? `${position + 1} / ${clips.length}` : clips.length}</span></h2>
+        </div>
         <div className="mv-highlight-filters">
           <input type="search" aria-label="Search match highlights" placeholder="Find a highlight…" value={search} onChange={(e) => onSearchChange(e.target.value)} />
-          <button type="button" aria-pressed={multikillsOnly} onClick={() => onMultikillsOnlyChange(!multikillsOnly)}>Multikills only</button>
+          {!tab?.assists && <button type="button" aria-pressed={multikillsOnly} onClick={() => onMultikillsOnlyChange(!multikillsOnly)}>Multikills only</button>}
           {actions}
         </div>
         <div className="mv-highlights-tools">
@@ -74,6 +82,7 @@ export function HighlightStrip({ clips, activeIndex, nowAt, markers, timeLabel, 
           const selected = activeIndex === i;
           const seconds = Math.max(0.1, (c.end - c.start) / 1000);
           const progress = Math.max(0, Math.min(100, (nowAt - c.start) / (seconds * 1000) * 100));
+          const what = c.assist ? "Assist" : "Kill";
           const times = (c.markerTimes ?? markers[c.clip.path] ?? []).filter((t) => t >= 0 && t <= seconds);
           const reel = reels[c.clip.path];
           const frameCount = Number(reel?.match(/\.reel(\d+)\.jpg/)?.[1] ?? 10);
@@ -89,8 +98,8 @@ export function HighlightStrip({ clips, activeIndex, nowAt, markers, timeLabel, 
                 </span>
                 <span className="mv-highlight-caption"><strong>{title}</strong><small>{timeLabel(c.start)}</small></span>
               </button>
-              <div className="mv-highlight-events" aria-label={`Kill moments in ${title}`} title={times.length ? "Kill moments: click one to play from there" : undefined}>
-                {times.map((t, n) => <button type="button" key={`${t}-${n}`} style={{ left: `${Math.max(3, Math.min(97, t / seconds * 100))}%` }} aria-label={`Play from kill ${n + 1} at ${duration(t)}`} title={`Kill at ${duration(t)}`} onClick={() => onChoose(i, Math.max(0, t - 2))} />)}
+              <div className={`mv-highlight-events ${c.assist ? "assist" : ""}`} aria-label={`${what} moments in ${title}`} title={times.length ? `${what} moments: click one to play from there` : undefined}>
+                {times.map((t, n) => <button type="button" key={`${t}-${n}`} style={{ left: `${Math.max(3, Math.min(97, t / seconds * 100))}%` }} aria-label={`Play from ${what.toLowerCase()} ${n + 1} at ${duration(t)}`} title={`${what} at ${duration(t)}`} onClick={() => onChoose(i, Math.max(0, t - 2))} />)}
               </div>
               <HighlightActions key={`${c.id??c.clip.path}:${c.range}`} clip={c} sourceDuration={sourceDuration(c)} onAdjust={onAdjust} onDismiss={onDismiss}/>
             </article>

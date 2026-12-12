@@ -75,7 +75,7 @@ export function killEvents(clips: MatchClip[], markers: Record<string, number[]>
   const full = clips.findIndex(c => c.full);
   const valid = (c: MatchClip, times: number[]) => times.filter(t => Number.isFinite(t) && t >= 0 && t * 1000 <= c.end - c.start);
   const fullTimes = full >= 0 ? valid(clips[full], markers[clips[full].clip.path] ?? []) : [];
-  const sources = fullTimes.length ? [{ c: clips[full], i: full, times: fullTimes }] : clips.map((c, i) => ({ c, i, times: c.full ? [] : valid(c, c.markerTimes ?? markers[c.clip.path] ?? []) }));
+  const sources = fullTimes.length ? [{ c: clips[full], i: full, times: fullTimes }] : clips.map((c, i) => ({ c, i, times: c.full || c.assist ? [] : valid(c, c.markerTimes ?? markers[c.clip.path] ?? []) }));
   const seen = new Set<number>();
   return sources.flatMap(({ c, i, times }) => times.map(t => ({ at: c.start + t * 1000, i, t })))
     .sort((a, b) => a.at - b.at).filter(k => {
@@ -83,7 +83,7 @@ export function killEvents(clips: MatchClip[], markers: Record<string, number[]>
       if (seen.has(key)) return false;
       seen.add(key); return true;
     }).map((k, index) => ({ ...k, number: index + 1, highlightIndex: (() => {
-      const found = !clips[k.i].full ? k.i : clips.findIndex(c => !c.full && k.at >= c.start && k.at <= c.end);
+      const found = !clips[k.i].full ? k.i : clips.findIndex(c => !c.full && !c.assist && k.at >= c.start && k.at <= c.end);
       return found < 0 ? null : found;
     })() }));
 }
@@ -93,7 +93,7 @@ export function playingHighlightIndex(clips: MatchClip[], preferred: number, at:
   if (full < 0) return preferred;
   const picked = clips[preferred];
   if (picked && !picked.full && at >= picked.start - 3000 && at <= picked.end) return preferred;
-  const inside = clips.findIndex(c => !c.full && at >= c.start && at <= c.end);
+  const inside = clips.findIndex(c => !c.full && !c.assist && at >= c.start && at <= c.end);
   return inside < 0 ? full : inside;
 }
 

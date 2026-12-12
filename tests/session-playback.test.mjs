@@ -39,3 +39,24 @@ test('inconsistent or copied filename dates do not stretch the playback span',()
   assert.equal(entries[0].end,shifted.modified_ms);
   assert.equal(entries[0].end-entries[0].start,1117_530);
 });
+
+test('assist highlights are cut from the full recording, merged when close, and stay apart from kills', async () => {
+  const { assistHighlights } = await import('../src/session-playback.ts');
+  const full = { clip: { path: 'C:/m.mp4', name: 'LoL Session.mp4' }, title: 'Full match', start: 1_000_000, end: 1_000_000 + 600_000, thumb: null, full: true };
+  const moments = [
+    { at: 1_000_000 + 100_000, kind: 'assist' },
+    { at: 1_000_000 + 105_000, kind: 'assist' },
+    { at: 1_000_000 + 200_000, kind: 'death' },
+    { at: 1_000_000 + 300_000, kind: 'assist' },
+    { at: 1_000_000 + 700_000, kind: 'assist' }, // after the recording ended
+  ];
+  const clips = assistHighlights(full, moments);
+  assert.equal(clips.length, 2);
+  assert.deepEqual(clips.map(c => c.title), ['2 assists', '1 assist']);
+  assert.ok(clips.every(c => c.assist && c.clip === full.clip && !c.full));
+  assert.deepEqual(clips[0].range, [90, 108]);
+  assert.deepEqual(clips[0].markerTimes, [10, 15]);
+  assert.equal(clips[0].start, 1_000_000 + 90_000);
+  assert.equal(clips[0].id, 'C:/m.mp4#assist-90');
+  assert.deepEqual(assistHighlights(undefined, moments), []);
+});

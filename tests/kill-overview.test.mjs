@@ -85,3 +85,12 @@ test('mark filter counts kinds, hides chosen ones and keeps player tags', async 
   assert.deepEqual(visibleMoments(moments, hidden).map((m) => m.at), [1, 3, 4]);
   assert.deepEqual(visibleMoments(moments, parseHiddenMarks(null)), moments);
 });
+
+test('assist highlights never become kill pins or the playing kill highlight', () => {
+  const full = { clip: { path: 'm', name: 'm' }, title: 'Full', start: 0, end: 600_000, thumb: null, full: true };
+  const assist = { id: 'm#assist-90', clip: full.clip, title: '1 assist', start: 90_000, end: 108_000, thumb: null, range: [90, 108], markerTimes: [10], assist: true };
+  assert.deepEqual(killEvents([full, assist], {}), []);
+  const kills = killEvents([full, assist], { m: [95] });
+  assert.equal(kills[0].highlightIndex, null);
+  assert.equal(playingHighlightIndex([full, assist], 0, 95_000), 0);
+});

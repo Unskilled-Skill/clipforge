@@ -3,6 +3,7 @@ import type { MatchClip } from "./MatchView";
 import { recordingSessionKey } from "./library-groups.ts";
 import { momentTitle } from "./clip-presentation.ts";
 import { sessionMoments } from "./studio-data.ts";
+import type { Moment } from "./kill-overview.ts";
 
 /** One session's playback entries, shared by the sidebar and match browser. */
 export function sessionPlaybackClips(source: ClipInfo, clips: ClipInfo[], thumbnails: Record<string, ThumbInfo>, metadata: Record<string, RecordingMetadata>, markerCounts: Record<string, number>, duration: number, markers: number[]): MatchClip[] {
@@ -28,4 +29,20 @@ export function sessionPlaybackClips(source: ClipInfo, clips: ClipInfo[], thumbn
     thumb: null, posterAt: moment.times[0] / duration,
     range: [moment.start, moment.end], markerTimes: moment.times.map((time) => time - moment.start),
   }))];
+}
+
+/** Our assists (League) as virtual highlights cut from the full recording,
+ * grouped like kill moments. They carry `assist` so they stay out of the
+ * kill highlights, montage and kill pins. */
+export function assistHighlights(full: MatchClip | undefined, moments: Moment[]): MatchClip[] {
+  if (!full?.full) return [];
+  const duration = (full.end - full.start) / 1000;
+  const times = moments.filter((m) => m.kind === "assist").map((m) => (m.at - full.start) / 1000);
+  return sessionMoments(times, duration).map((moment): MatchClip => ({
+    id: `${full.clip.path}#assist-${Math.round(moment.start)}`, clip: full.clip, assist: true,
+    title: `${moment.times.length} assist${moment.times.length === 1 ? "" : "s"}`,
+    start: full.start + moment.start * 1000, end: full.start + moment.end * 1000,
+    thumb: null, posterAt: moment.times[0] / duration,
+    range: [moment.start, moment.end], markerTimes: moment.times.map((time) => time - moment.start),
+  }));
 }
