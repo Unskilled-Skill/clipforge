@@ -19,6 +19,7 @@ const mockSettings = {
   game_blacklist: [],
   window_capture_games: [],
   mic_noise_suppression: true,
+  mic_gate: "medium",
   run_elevated: false,
   admin_rule: "ask",
   admin_rule_games: { "valorant-win64-shipping.exe": "auto" },

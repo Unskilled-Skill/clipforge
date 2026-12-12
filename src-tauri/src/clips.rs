@@ -212,6 +212,10 @@ pub struct Settings {
     /// RNNoise on the mic track.
     #[serde(default = "default_true")]
     pub mic_noise_suppression: bool,
+    /// Noise gate on the mic, after RNNoise: "off", "light", "medium" or
+    /// "strong". Mutes breathing and small sounds between words.
+    #[serde(default = "default_mic_gate")]
+    pub mic_gate: String,
     /// Start ClipForge with admin rights (via a scheduled task, no UAC
     /// prompt): GPU priority for capture, and anti-cheat games hook.
     #[serde(default)]
@@ -348,6 +352,9 @@ fn default_encoder() -> String {
 fn default_audio_mix() -> String {
     "everything".into()
 }
+fn default_mic_gate() -> String {
+    "medium".into()
+}
 fn default_device() -> String {
     "default".into()
 }
@@ -426,6 +433,7 @@ impl Default for Settings {
             game_blacklist: Vec::new(),
             window_capture_games: Vec::new(),
             mic_noise_suppression: true,
+            mic_gate: default_mic_gate(),
             run_elevated: false,
             admin_rule: default_admin_rule(),
             admin_rule_games: Default::default(),

@@ -1437,6 +1437,19 @@ export function SettingsPage(props: {
               <span className="knob" />
             </button>
           </div>
+          <label className="set-col audio-mix">
+            <span className="field-label">Breath &amp; background gate</span>
+            <SegRadios label="Breath and background gate" value={settings.mic_gate}
+              options={[["off", "Off"], ["light", "Light"], ["medium", "Medium"], ["strong", "Strong"]]}
+              onPick={(v) => saveSettings({ ...settings, mic_gate: v })} />
+            <span className="field-hint">
+              {settings.mic_gate === "off"
+                ? "Your mic records everything, breathing included."
+                : settings.mic_gate === "strong"
+                  ? "Mutes your mic hard between words. Lower it if quiet words get cut."
+                  : "Mutes breathing and small sounds between words."}
+            </span>
+          </label>
         </section>
 
         <section id="settings-games" className="set-group">

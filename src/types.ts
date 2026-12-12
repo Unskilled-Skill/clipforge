@@ -23,6 +23,7 @@ export interface Settings {
   game_blacklist: string[];
   window_capture_games: string[];
   mic_noise_suppression: boolean;
+  mic_gate: string;
   run_elevated: boolean;
   admin_rule: string;
   admin_rule_games: Record<string, string>;

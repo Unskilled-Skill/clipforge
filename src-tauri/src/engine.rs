@@ -105,6 +105,8 @@ struct Inner {
     audio_generation: u32,
     /// RNNoise on the mic: strips keyboard clatter and fan hum. Toggled, not removed.
     mic_denoise: ObsFilterRef,
+    /// Noise gate after the denoise: mutes breathing between words.
+    mic_gate: ObsFilterRef,
     replay: Option<ObsReplayBufferOutputRef>,
     /// Full-session recording: a file writer sharing the replay buffer's
     /// encoders (no extra encoding). Created once, reused per session.
@@ -176,6 +178,30 @@ fn output_active(replay: &ObsReplayBufferOutputRef) -> bool {
 }
 
 /// Enable/disable a filter (raw libobs: the wrapper has no setter).
+const GATE_MEDIUM_DB: f64 = -35.0;
+
+/// Open threshold (dB) per mic gate level; `None` = gate off.
+fn gate_open_db(level: &str) -> Option<f64> {
+    match level {
+        "light" => Some(-45.0),
+        "medium" => Some(GATE_MEDIUM_DB),
+        "strong" => Some(-28.0),
+        _ => None,
+    }
+}
+
+/// OBS noise gate settings. Closes 6 dB under where it opens so it doesn't
+/// chatter; the 200 ms hold keeps word endings and short pauses intact.
+fn gate_settings(open_db: f64) -> serde_json::Value {
+    serde_json::json!({
+        "open_threshold": open_db,
+        "close_threshold": open_db - 6.0,
+        "attack_time": 25,
+        "hold_time": 200,
+        "release_time": 150,
+    })
+}
+
 fn set_enabled(filter: &ObsFilterRef, enabled: bool) -> Result<(), String> {
     let ptr = filter.__native_handle();
     filter
@@ -414,6 +440,14 @@ impl Engine {
             .map_err(err)?;
         mic.apply_filter(&mic_denoise).map_err(err)?;
         set_enabled(&mic_denoise, false)?;
+        // Gate after RNNoise: RNNoise passes breathing (too speech-like), the
+        // gate mutes everything under the threshold between words.
+        let gate_settings = data(&scene, gate_settings(GATE_MEDIUM_DB))?;
+        let mic_gate = ctx
+            .obs_filter(FilterInfo::new("noise_gate_filter", "Noise Gate", Some(gate_settings), None))
+            .map_err(err)?;
+        mic.apply_filter(&mic_gate).map_err(err)?;
+        set_enabled(&mic_gate, false)?;
         // The game on its own track. Hidden while no game runs: application
         // capture of an exe that isn't running retries (and logs)
         // continuously; hiding deactivates it.
@@ -440,6 +474,7 @@ impl Engine {
             audio: AudioConfig::default(),
             audio_generation: 0,
             mic_denoise,
+            mic_gate,
             replay: None,
             session: None,
             session_path: None,
@@ -518,6 +553,19 @@ impl Engine {
         let guard = self.inner.lock().map_err(err)?;
         let inner = guard.as_ref().ok_or("capture engine not running")?;
         set_enabled(&inner.mic_denoise, on)
+    }
+
+    /// Mic noise gate level: "off", "light", "medium" or "strong".
+    pub fn set_mic_gate(&self, level: &str) -> Result<(), String> {
+        let guard = self.inner.lock().map_err(err)?;
+        let inner = guard.as_ref().ok_or("capture engine not running")?;
+        match gate_open_db(level) {
+            None => set_enabled(&inner.mic_gate, false),
+            Some(db) => {
+                inner.mic_gate.update_settings(data(&inner.scene, gate_settings(db))?).map_err(err)?;
+                set_enabled(&inner.mic_gate, true)
+            }
+        }
     }
 
     /// Apply the audio setup: devices, what the mix holds, and one
