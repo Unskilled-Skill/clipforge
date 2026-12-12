@@ -26,7 +26,9 @@ pub enum Kind {
     Mob,
     /// Player killed (full skull).
     Player,
-    /// Downed (red heart).
+    /// Anatomical heart: an enemy downed by the player, not the player going
+    /// down (it shows while the player is at full health shooting someone,
+    /// seconds before the matching player kills).
     Down,
     /// Revived (green heart).
     Revive,
@@ -216,7 +218,8 @@ impl View<'_> {
 
 /// The slots visible in one look, left to right. `img` holds client rows
 /// from `y0` on (it must cover `BAND`), at UI scale `s` (height / 1080).
-/// Empty when the strip isn't on screen or a label misreads.
+/// A slot whose label or icon doesn't read cleanly is left out (the stitcher
+/// copes with holes); empty when the strip isn't on screen.
 pub fn read(img: &Image, s: f32, y0: f32) -> Vec<Event> {
     let view = View { img, s, y0 };
     let w = view.width();
@@ -225,8 +228,9 @@ pub fn read(img: &Image, s: f32, y0: f32) -> Vec<Event> {
         if left < EDGE || left + ICON_SIZE > w - EDGE {
             continue;
         }
-        let (Some(t), Some(kind)) = (view.time(left), view.icon(left)) else { return Vec::new() };
-        out.push(Event { t, kind });
+        if let (Some(t), Some(kind)) = (view.time(left), view.icon(left)) {
+            out.push(Event { t, kind });
+        }
     }
     // The strip is in time order; anything else is a misread.
     if out.windows(2).any(|p| p[1].t < p[0].t) {
@@ -235,8 +239,12 @@ pub fn read(img: &Image, s: f32, y0: f32) -> Vec<Event> {
     out
 }
 
-/// The whole strip, stitched from overlapping looks. Slots line up on their
-/// times (two events can share a second); each slot's kind is a vote.
+/// The whole strip, stitched from overlapping looks. The strip is in time
+/// order, so slots are kept sorted by time and each look's events go in by
+/// their times: a slot missed by one look (misread, or scrolled past between
+/// looks) is filled in by any later look that shows it. Two events can share
+/// a second; they are told apart by their order within the look. Each slot's
+/// kind is a vote.
 #[derive(Debug, Default)]
 pub struct Chronicle {
     slots: Vec<(u32, [u16; 10])>,
@@ -244,31 +252,33 @@ pub struct Chronicle {
 
 impl Chronicle {
     pub fn add(&mut self, look: &[Event]) {
-        if look.is_empty() {
+        let Some(first) = look.first() else { return };
+        // A look must share a time with what's known or lie past it; one
+        // that fits nowhere is a misread.
+        let anchored = match self.slots.last() {
+            None => true,
+            Some(&(last, _)) => first.t >= last || look.iter().any(|e| self.slots.iter().any(|s| s.0 == e.t)),
+        };
+        if !anchored {
             return;
         }
-        let times: Vec<u32> = self.slots.iter().map(|s| s.0).collect();
-        let at = (0..times.len()).find(|&i| {
-            let n = (times.len() - i).min(look.len());
-            times[i..i + n].iter().copied().eq(look[..n].iter().map(|e| e.t))
-        });
-        let at = match at {
-            Some(i) => i,
-            // No overlap: only a look past everything seen so far can extend
-            // the list (the strip scrolled more than a window between looks).
-            None if times.last().is_none_or(|&last| look[0].t >= last) => times.len(),
-            None => return,
-        };
-        for (j, e) in look.iter().enumerate() {
-            let k = KINDS.iter().position(|&k| k == e.kind).unwrap_or(0);
-            match self.slots.get_mut(at + j) {
-                Some(slot) => slot.1[k] += 1,
-                None => {
+        let mut i = 0;
+        while i < look.len() {
+            let t = look[i].t;
+            let run = look[i..].iter().take_while(|e| e.t == t).count();
+            let start = self.slots.partition_point(|s| s.0 < t);
+            let have = self.slots[start..].iter().take_while(|s| s.0 == t).count();
+            for (j, e) in look[i..i + run].iter().enumerate() {
+                let k = KINDS.iter().position(|&k| k == e.kind).unwrap_or(0);
+                if j < have {
+                    self.slots[start + j].1[k] += 1;
+                } else {
                     let mut votes = [0; 10];
                     votes[k] = 1;
-                    self.slots.push((e.t, votes));
+                    self.slots.insert(start + j, (t, votes));
                 }
             }
+            i += run;
         }
     }
 
@@ -300,8 +310,10 @@ pub struct Placed {
     pub kills: Vec<f64>,
     /// Player kills (the rest of `kills` are mobs), in expedition-clock seconds.
     pub player_kills: Vec<f64>,
-    /// Downs and the death, and revives, in expedition-clock seconds.
+    /// Enemies downed, the player's death (at most one: it ends the run) and
+    /// revives, in expedition-clock seconds.
     pub downs: Vec<f64>,
+    pub deaths: Vec<f64>,
     pub revives: Vec<f64>,
     /// Extracted (true) or died (false).
     pub extracted: bool,
@@ -327,7 +339,8 @@ pub fn place(events: &[Event], banner: f64, duration: f64) -> Option<Placed> {
         clock_zero,
         kills,
         player_kills: clock(&[Kind::Player]),
-        downs: clock(&[Kind::Down, Kind::Death]),
+        downs: clock(&[Kind::Down]),
+        deaths: clock(&[Kind::Death]),
         revives: clock(&[Kind::Revive]),
         extracted: last.kind == Kind::Extract,
     })
@@ -419,6 +432,64 @@ mod tests {
         assert_eq!(c.events(), vec![e(0, Spawn), e(10, Mob), e(10, Mob), e(20, Player), e(30, Extract)]);
     }
 
+    /// 2026-12-12 13:58 expedition: the strip jumped past 16:09..37:10 between
+    /// readable looks, the stitcher appended the far look and then refused
+    /// every look that showed the gap, so the kills at 24:30 were lost.
+    #[test]
+    fn stitching_fills_slots_skipped_between_looks() {
+        let mut c = Chronicle::default();
+        c.add(&[e(0, Spawn), e(769, Down), e(772, Player), e(772, Player), e(969, Player)]);
+        // Scrolled further than a window before the next clean look.
+        c.add(&[e(2230, Mob), e(2499, Extract)]);
+        // The skipped stretch shows later (strip scrolled back, or a look
+        // that read only part of it).
+        c.add(&[e(969, Player), e(1470, Player), e(1476, Player), e(1500, Mob)]);
+        c.add(&[e(1500, Mob), e(1800, Hourglass), e(2230, Mob)]);
+        assert_eq!(
+            c.events(),
+            vec![
+                e(0, Spawn),
+                e(769, Down),
+                e(772, Player),
+                e(772, Player),
+                e(969, Player),
+                e(1470, Player),
+                e(1476, Player),
+                e(1500, Mob),
+                e(1800, Hourglass),
+                e(2230, Mob),
+                e(2499, Extract)
+            ]
+        );
+    }
+
+    #[test]
+    fn stitching_keeps_looks_with_a_misread_slot() {
+        let mut c = Chronicle::default();
+        c.add(&[e(0, Spawn), e(10, Mob), e(20, Mob), e(30, Player)]);
+        // 20 misread and left out: the rest still counts, nothing shifts.
+        c.add(&[e(10, Mob), e(30, Player), e(40, Mob)]);
+        // A duplicate second cut at the window edge votes on its first copy.
+        c.add(&[e(40, Mob), e(50, Player), e(50, Player)]);
+        c.add(&[e(50, Player), e(60, Extract)]);
+        assert_eq!(
+            c.events(),
+            vec![e(0, Spawn), e(10, Mob), e(20, Mob), e(30, Player), e(40, Mob), e(50, Player), e(50, Player), e(60, Extract)]
+        );
+    }
+
+    /// Same match: three hearts (12:49, 15:51, 15:55) while the player was at
+    /// full health shooting enemies, then an extraction. No deaths.
+    #[test]
+    fn enemy_downs_are_not_deaths() {
+        let events = [e(0, Spawn), e(769, Down), e(772, Player), e(772, Player), e(951, Down), e(955, Down), e(969, Player), e(2499, Extract)];
+        let p = place(&events, 2207.0, 2209.0).unwrap();
+        assert!(p.extracted);
+        assert!(p.deaths.is_empty());
+        assert_eq!(p.downs, vec![769.0, 951.0, 955.0]);
+        assert_eq!(p.player_kills, vec![772.0, 772.0, 969.0]);
+    }
+
     #[test]
     fn places_events_from_the_end_banner() {
         // Match from the test recording: died at 9:14, banner 9257 s into the
@@ -427,7 +498,8 @@ mod tests {
         let p = place(&events, 9257.0 - 8710.0, 560.0).unwrap();
         assert_eq!(p.clock_zero, 9257.0 - 8710.0 - 1.0 - 554.0);
         assert_eq!(p.kills, vec![p.clock_zero + 133.0]);
-        assert_eq!(p.downs, vec![519.0, 521.0, 554.0]);
+        assert_eq!(p.downs, vec![519.0, 521.0]);
+        assert_eq!(p.deaths, vec![554.0]);
         assert!(!p.extracted);
         // Without the closing event the strip can't be anchored.
         assert_eq!(place(&events[..4], 547.0, 560.0), None);

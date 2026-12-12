@@ -321,6 +321,59 @@ struct Post {
     banner: Instant,
     until: Instant,
     chronicle: crate::chronology::Chronicle,
+    /// The last look, and how many strip frames were saved for diagnosis.
+    last_look: Vec<crate::chronology::Event>,
+    dumped: u32,
+}
+
+impl Post {
+    fn new(banner: Instant, until: Instant) -> Self {
+        // Only the latest expedition's strip frames are kept.
+        if let Some(dir) = strip_dir() {
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+        Post { banner, until, chronicle: Default::default(), last_look: Vec::new(), dumped: 0 }
+    }
+}
+
+/// Frames of the latest Chronology strip, saved each time the look changes so
+/// a misread or skipped slot can be replayed against `chronology::read`.
+const STRIP_DUMPS: u32 = 300;
+
+fn strip_dir() -> Option<std::path::PathBuf> {
+    crate::logs::dir().map(|d| d.join("hunger-chronology"))
+}
+
+/// Save the strip's rows of a post-game grab (`img` starts at client row
+/// `y0`) as `NNN_<ms after banner>_y<first row>_s<scale>.png`.
+fn dump_strip(p: &mut Post, img: &Image, scale: f32, y0: u32) {
+    if p.dumped >= STRIP_DUMPS {
+        return;
+    }
+    let Some(dir) = strip_dir() else { return };
+    let top = ((crate::chronology::BAND.0 * scale).floor() as u32).max(y0);
+    let bottom = (((crate::chronology::BAND.1 * scale).ceil() as u32).min(y0 + img.h as u32)).max(top);
+    let (w, rows) = (img.w, (bottom - top) as usize);
+    let mut rgb = Vec::with_capacity(w * rows * 3);
+    for y in (top - y0) as usize..(bottom - y0) as usize {
+        for px in img.px[y * w * 4..(y + 1) * w * 4].chunks_exact(4) {
+            rgb.extend_from_slice(&[px[2], px[1], px[0]]);
+        }
+    }
+    let name = format!("{:03}_{}ms_y{top}_s{scale:.3}.png", p.dumped, p.banner.elapsed().as_millis());
+    p.dumped += 1;
+    let write = || -> Result<(), String> {
+        std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+        let file = std::fs::File::create(dir.join(name)).map_err(|e| e.to_string())?;
+        let mut enc = png::Encoder::new(std::io::BufWriter::new(file), w as u32, rows as u32);
+        enc.set_color(png::ColorType::Rgb);
+        enc.set_depth(png::BitDepth::Eight);
+        enc.write_header().and_then(|mut wr| wr.write_image_data(&rgb)).map_err(|e| e.to_string())
+    };
+    if let Err(e) = write() {
+        crate::logs::line(&format!("hunger: couldn't save a chronology frame: {e}"));
+        p.dumped = STRIP_DUMPS;
+    }
 }
 
 /// A strip read, or a recording saved, waiting for the other.
@@ -402,10 +455,11 @@ fn place(app: &AppHandle, rec: &Saved, strip: &Strip) {
         }
     }
     crate::logs::line(&format!(
-        "hunger: chronology placed: {} kills ({} players), {} downs, {} revives",
+        "hunger: chronology placed: {} kills ({} players), {} enemies downed, {} deaths, {} revives",
         placed.kills.len(),
         placed.player_kills.len(),
         placed.downs.len(),
+        placed.deaths.len(),
         placed.revives.len()
     ));
     use tauri::Emitter;
@@ -432,8 +486,9 @@ fn fill_info(info: &mut crate::matchdata::MatchInfo, clock_start: f64, placed: &
     let stats = info.player_stats.get_or_insert_with(Default::default);
     stats.kills = Some(placed.player_kills.len() as u32);
     stats.player_kills_at = placed.player_kills.clone();
-    stats.deaths = Some(placed.downs.len() as u32);
-    stats.deaths_at = placed.downs.clone();
+    // Hearts are enemies the player downed, not the player's own downs.
+    stats.deaths = Some(placed.deaths.len() as u32);
+    stats.deaths_at = placed.deaths.clone();
     stats.revives_at = placed.revives.clone();
     stats.finalized = true;
 }
@@ -445,7 +500,8 @@ fn finish_post(app: &AppHandle, post: Option<Post>) {
         return;
     }
     let events = post.chronicle.events();
-    crate::logs::line(&format!("hunger: chronology read: {} events", events.len()));
+    let list: Vec<String> = events.iter().map(|e| format!("{}:{:02} {:?}", e.t / 60, e.t % 60, e.kind)).collect();
+    crate::logs::line(&format!("hunger: chronology read: {} events: {}", events.len(), list.join(", ")));
     strip_read(app, Strip { banner: post.banner, events });
 }
 
@@ -535,7 +591,12 @@ pub fn run(app: AppHandle) {
                 Grab::Frame(px) => {
                     let img = Image { px: &px, w: gw as usize, h: gh as usize };
                     if let Some(p) = post.as_mut() {
-                        p.chronicle.add(&crate::chronology::read(&img, r.scale, gy as f32));
+                        let look = crate::chronology::read(&img, r.scale, gy as f32);
+                        if look != p.last_look {
+                            dump_strip(p, &img, r.scale, gy);
+                            p.last_look = look.clone();
+                        }
+                        p.chronicle.add(&look);
                     }
                     classify(&img, &looks)
                 }
@@ -570,7 +631,7 @@ pub fn run(app: AppHandle) {
                     });
                     if seen == Seen::End {
                         let banner = first_end.unwrap_or(now);
-                        post = Some(Post { banner, until: now + POST_WINDOW, chronicle: Default::default() });
+                        post = Some(Post::new(banner, now + POST_WINDOW));
                     }
                 }
                 None => {}
@@ -832,11 +893,12 @@ mod tests {
                 continue;
             };
             println!(
-                "  {banner:7.0} s: {} {} kills ({} players), {} downs, {} revives, clock 0:00 at {:.0} s",
+                "  {banner:7.0} s: {} {} kills ({} players), {} enemies downed, {} deaths, {} revives, clock 0:00 at {:.0} s",
                 if placed.extracted { "extracted," } else { "died," },
                 placed.kills.len(),
                 placed.player_kills.len(),
                 placed.downs.len(),
+                placed.deaths.len(),
                 placed.revives.len(),
                 placed.clock_zero
             );
