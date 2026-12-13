@@ -470,6 +470,31 @@ pub fn write_recording(clip: &str, game: &str, start: Instant, end: Instant, is_
         }
     }
 }
+/// The match record's latest info over the copy saved with a clip. A record
+/// written from another source (League's post-game match history) lacks the
+/// game clock and the death/assist times the clip's copy got from the live
+/// game: those are kept, or the timeline loses them.
+fn refreshed(saved: MatchInfo, mut latest: MatchInfo) -> MatchInfo {
+    latest.clock_start = latest.clock_start.or(saved.clock_start);
+    match (&mut latest.player_stats, saved.player_stats) {
+        (Some(now), Some(old)) => {
+            for (new, old) in [
+                (&mut now.deaths_at, old.deaths_at),
+                (&mut now.assists_at, old.assists_at),
+                (&mut now.revives_at, old.revives_at),
+                (&mut now.player_kills_at, old.player_kills_at),
+            ] {
+                if new.is_empty() {
+                    *new = old;
+                }
+            }
+        }
+        (none @ None, old) => *none = old,
+        _ => {}
+    }
+    latest
+}
+
 pub fn read(clip: &str) -> Option<RecordingMetadata> {
     let mut data: RecordingMetadata =
         serde_json::from_slice(&std::fs::read(path(clip)?).ok()?).ok()?;
@@ -483,7 +508,7 @@ pub fn read(clip: &str) -> Option<RecordingMetadata> {
             .and_then(|raw| serde_json::from_slice::<MatchInfo>(&raw).ok())
         {
             if latest.id == m.info.id && latest.game == m.info.game {
-                m.info = latest;
+                m.info = refreshed(std::mem::take(&mut m.info), latest);
             }
         }
     }
@@ -791,6 +816,17 @@ mod tests {
             Some("won")
         );
         assert!(record_path(&root, "../../escape").is_none());
+        let mut live = final_info.clone();
+        live.clock_start = Some(1797110444.88);
+        live.player_stats = Some(PlayerStats { deaths_at: vec![262.3], assists_at: vec![300.0, 410.5], ..Default::default() });
+        write_json(&path(&clip).unwrap(), &RecordingMetadata { matches: vec![RecordedMatch { start: 0.0, end: 30.0, info: live }], ..data.clone() }).unwrap();
+        let mut history = final_info.clone();
+        history.player_stats = Some(PlayerStats { deaths: Some(13), assists: Some(38), finalized: true, ..Default::default() });
+        write_json(&record_path(&root, "safe-id").unwrap(), &history).unwrap();
+        let merged = super::read(&clip).unwrap().matches[0].info.clone();
+        let stats = merged.player_stats.unwrap();
+        assert_eq!(merged.clock_start, Some(1797110444.88), "the game clock survives a post-game record");
+        assert_eq!((stats.deaths, stats.deaths_at, stats.assists_at), (Some(13), vec![262.3], vec![300.0, 410.5]));
         std::fs::remove_file(&renamed).unwrap();
         std::fs::remove_file(path(&blocked).unwrap()).unwrap();
         std::fs::remove_file(path(&backup).unwrap()).unwrap();

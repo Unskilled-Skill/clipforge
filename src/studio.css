@@ -1148,7 +1148,7 @@ input, textarea { caret-color: var(--st-accent); }
 /* ---- Match view: one game at a glance, on one continuous timeline ---- */
 .st-run-open { margin-left: auto; display: flex; align-items: center; gap: 5px; height: 24px; padding: 0 9px; border: 1px solid #26262b; border-radius: 6px; background: transparent; color: #cfcfd6; font: inherit; font-size: 11.5px; cursor: pointer; flex-shrink: 0; transition: background-color 120ms ease, border-color 120ms ease, color 120ms ease; }
 .st-run-open:hover { background: #1c2f2c; border-color: #23463f; color: #9fe9dd; }
-.st-mv { background: var(--st-bg); overflow-y: auto; }
+.st-mv { background: var(--st-bg); overflow: hidden; }
 .st-mv-empty { padding: 20px; }
 @media (max-height: 720px) {
   .st-mv .st-mv-stage { min-height: 100px; }
@@ -1416,7 +1416,7 @@ input, textarea { caret-color: var(--st-accent); }
 .st-mv.hide-side .st-mv-player { flex: 1; max-width: none; aspect-ratio: auto; }
 .st-mv.sized-side .st-mv-player { flex: 1 1 0; max-width: none; aspect-ratio: auto; }
 .st-mv.sized-side .mv-side { flex: 0 0 var(--mv-side-w); min-width: 0; }
-.st-mv.sized-stage .st-mv-stage { flex: 0 0 var(--mv-stage-h); }
+.st-mv.sized-stage .st-mv-stage { flex: 0 1 var(--mv-stage-h); }
 .mv-resize { position: relative; flex-shrink: 0; z-index: 2; touch-action: none; }
 .mv-resize::after { content: ""; position: absolute; background: transparent; transition: background 120ms ease; }
 .mv-resize:hover::after, .mv-resize.dragging::after { background: var(--st-accent); }
