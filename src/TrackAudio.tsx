@@ -24,14 +24,14 @@
 import { useEffect, useRef, useState, type RefObject } from "react";
 import { convertFileSrc, invoke } from "./tauri-shim";
 import { playerLog, watchVideo } from "./player-diag";
-import { Booster, MediaPool, TrackSync, livePoolElements } from "./track-playback";
+import { Booster, MediaPool, TrackSync, clampBoost, livePoolElements } from "./track-playback";
 
 export type TrackPrep = "preparing" | "ready" | "fallback";
 
 type TrackList = { length: number; [i: number]: { enabled: boolean } };
 export const tracksOf = (el: HTMLMediaElement | null) => (el as unknown as { audioTracks?: TrackList } | null)?.audioTracks;
 
-export function TrackAudio({ video, path, tracks, gain, onPrep }: {
+export function TrackAudio({ video, path, tracks, gain, onPrep, videoControls = false }: {
   video: RefObject<HTMLVideoElement | null>;
   path: string;
   /** Stream indices to hear. */
@@ -40,6 +40,10 @@ export function TrackAudio({ video, path, tracks, gain, onPrep }: {
   gain?: Record<number, number>;
   /** Track files being made / ready / unavailable (playing off the recording). */
   onPrep?: (prep: TrackPrep) => void;
+  /** The video shows its own controls: its volume and mute are the master for
+   *  the tracks, so it is silenced by switching its audio tracks off, not by
+   *  muting it (a mute the user could undo would play the mix on top). */
+  videoControls?: boolean;
 }) {
   // Per-track files, or null while they are made; "" = play the recording.
   const [files, setFiles] = useState<string[] | "" | null>(null);
@@ -56,8 +60,10 @@ export function TrackAudio({ video, path, tracks, gain, onPrep }: {
   const unwatch = useRef(new Map<HTMLAudioElement, () => void>());
 
   function applyVolumes() {
+    const v = video.current;
+    const master = videoControls && v ? (v.muted ? 0 : v.volume) : 1;
     for (const [track, el] of pool.current?.entries() ?? []) {
-      boost.current.set(el, soloed.current.has(el) ? gainRef.current?.[track] : 0);
+      boost.current.set(el, soloed.current.has(el) ? clampBoost(gainRef.current?.[track]) * master : 0);
     }
   }
   // Drop the graphs of elements the pool let go.
@@ -71,9 +77,25 @@ export function TrackAudio({ video, path, tracks, gain, onPrep }: {
   useEffect(() => {
     const v = video.current;
     if (!v) return;
-    v.muted = true;
-    return () => { v.muted = false; };
-  }, [video, path]);
+    if (!videoControls || !tracksOf(v)) {
+      v.muted = true;
+      return () => { v.muted = false; };
+    }
+    // Its own tracks off (again after a reload re-enables the default one);
+    // its volume and mute drive the tracks.
+    const silence = () => { const list = tracksOf(v); if (list) for (let k = 0; k < list.length; k++) list[k].enabled = false; };
+    const master = () => applyVolumes();
+    silence();
+    v.addEventListener("loadedmetadata", silence);
+    v.addEventListener("volumechange", master);
+    return () => {
+      v.removeEventListener("loadedmetadata", silence);
+      v.removeEventListener("volumechange", master);
+      const list = tracksOf(v);
+      if (list) for (let k = 0; k < list.length; k++) list[k].enabled = k === 0;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [video, path, videoControls]);
 
   // The track files: made once per recording (cached in .thumbs after that).
   useEffect(() => {

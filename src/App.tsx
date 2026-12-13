@@ -59,7 +59,8 @@ import {
 import { ClipLightbox } from "./ClipLightbox";
 import { AppPickerModal, Modal, OnboardingModal, SettingsPage, VcPickerModal, voiceAppsOf } from "./panels";
 import { keepTrack, streamsForIds, trackLabels, withoutOverlaps, type TrackRole } from "./audio-tracks";
-import { Booster, clampBoost } from "./track-playback";
+import { Booster, trackPlayback } from "./track-playback";
+import { TrackAudio, type TrackPrep } from "./TrackAudio";
 import { matchMoments } from "./kill-overview";
 import { TimelineController } from "./timeline/controller";
 import { Filmstrip, KillMarkers, Ruler } from "./timeline/parts";
@@ -452,14 +453,11 @@ function App() {
     if (trimLenRef.current) trimLenRef.current.textContent = len;
     if (tl.rangeLabel.current) tl.rangeLabel.current.textContent = len;
   };
-  // Per-track mixer: one hidden <audio> per track, each solo'd to its own
-  // track, volume driven by that track's slider. The master <video> is muted
-  // while this engine is active (multi-track clip + track API available).
-  const trackAudioRefs = useRef<Record<number, HTMLAudioElement | null>>({});
-  const perTrackOk = useRef(false);
-  // Track elements already soloed to their track. Until then an element
-  // would play the full mix (its default track), so it stays silent.
-  const configuredTracks = useRef<Set<number>>(new Set());
+  // Per-track mixer: mixes the video can't play itself (anything but its
+  // default track alone) play through TrackAudio, the match view's player:
+  // one hidden element per heard track on that track's own small file,
+  // following the video. Its volume and mute stay the master.
+  const [trackPrep, setTrackPrep] = useState<TrackPrep | null>(null);
   const settingsRef = useRef<Settings | null>(null);
   const toastTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   settingsRef.current = settings;
@@ -709,100 +707,29 @@ function App() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [audioKeep, selected]);
 
-  // Solo one hidden <audio> element to a single track. Once any element
-  // manages this, the per-track mixer owns playback audio: the video's own
-  // audio tracks are switched off, and each track's slider drives its own
-  // element's volume.
-  function configTrackAudio(el: HTMLAudioElement, track: number) {
-    const list = (el as unknown as {
-      audioTracks?: { length: number; [i: number]: { enabled: boolean } };
-    }).audioTracks;
-    if (!list || list.length <= track) return;
-    for (let k = 0; k < list.length; k++) list[k].enabled = k === track;
-    configuredTracks.current.add(track);
-    perTrackOk.current = true;
-    silenceVideoAudio();
-    applyTrackVolumes();
-  }
-
-  // The mixer plays the sound; the video plays none. Disabling its audio
-  // tracks (rather than muting it) leaves its volume/mute controls usable:
-  // they drive the mixer through applyTrackVolumes instead of adding a
-  // second copy of the sound on top of it.
-  function silenceVideoAudio() {
-    const list = (videoRef.current as unknown as {
-      audioTracks?: { length: number; [i: number]: { enabled: boolean } };
-    } | null)?.audioTracks;
-    if (list) for (let k = 0; k < list.length; k++) list[k].enabled = false;
-    else if (videoRef.current) videoRef.current.muted = true;
-  }
-
-  function applyTrackVolumes() {
-    if (!perTrackOk.current) return;
-    const v = videoRef.current;
-    // The video's own controls act as the master volume and mute.
-    // (Without the audio-track API the video was muted by us, so its mute
-    // state says nothing about the user's wish: play at full volume.)
-    const hasTrackApi = !!v && "audioTracks" in v;
-    const master = !v || !hasTrackApi ? 1 : v.muted ? 0 : v.volume;
-    previewBoost.current.releaseWhere((el) => !el.isConnected);
-    for (const key of Object.keys(trackAudioRefs.current)) {
-      const i = Number(key);
-      const el = trackAudioRefs.current[i];
-      if (!el) continue;
-      const audible = configuredTracks.current.has(i) && audioKeep.has(i);
-      previewBoost.current.set(el, audible ? clampBoost(trackGain[i]) * master : 0);
-    }
-  }
-
-  // Track gain → live playback volume. With the per-track mixer active every
-  // slider mixes live; otherwise (single-track clip or no track API) fall
-  // back to the master volume following the first checked track. Past 100%
-  // the Booster plays it through Web Audio; the export applies the same gain.
+  // The video plays its default track (or nothing) itself; any other mix is
+  // TrackAudio's. Gain past 100% plays through Web Audio; the export applies
+  // the same gain.
+  const editorPlayback = trackPlayback(audioKeep, trackGain, audioTracks);
+  const editorVolume = editorPlayback.mode === "video" ? editorPlayback.volume : null;
   useEffect(() => {
-    if (perTrackOk.current) {
-      applyTrackVolumes();
-      return;
-    }
     const v = videoRef.current;
     if (!v) return;
-    const first = [...audioKeep].sort((a, b) => a - b)[0];
     previewBoost.current.releaseWhere((el) => !el.isConnected);
-    previewBoost.current.set(v, first != null ? trackGain[first] : 1);
+    // With the tracks playing, the video's volume is their master: start it at 100%.
+    previewBoost.current.set(v, editorVolume ?? 1);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [audioKeep, trackGain, selected]);
+  }, [editorVolume, selected, playerReload]);
 
-  // Per-track audio sync and the selection preview/loop. The playhead is
-  // the TimelineController's job. The rAF loop only runs while playing, so
-  // the editor sits at ~0% CPU when idle.
+  // The selection preview/loop. The playhead is the TimelineController's
+  // job, the tracks follow the video by themselves (TrackAudio). The rAF loop
+  // only runs while playing, so the editor sits at ~0% CPU when idle.
   useEffect(() => {
     if (!selected) return;
     const v = videoRef.current;
     if (!v) return;
     let raf = 0;
-    // Keep the per-track <audio> mixer locked to the video clock: pause
-    // together, resume together, and nudge any element that drifts >0.2s.
-    const syncAudios = () => {
-      if (!perTrackOk.current) return;
-      for (const [key, el] of Object.entries(trackAudioRefs.current)) {
-        if (!el) continue;
-        if (!configuredTracks.current.has(Number(key))) {
-          if (!el.paused) el.pause();
-          continue;
-        }
-        if (v.paused) {
-          if (!el.paused) el.pause();
-        } else if (el.paused) {
-          el.currentTime = v.currentTime;
-          previewBoost.current.resume();
-          el.play().catch(() => {});
-        } else if (Math.abs(el.currentTime - v.currentTime) > 0.2) {
-          el.currentTime = v.currentTime;
-        }
-      }
-    };
     const tick = () => {
-      syncAudios();
       if (previewing) {
         if (v.currentTime >= trimEnd) {
           if (loopPreview) v.currentTime = trimStart;
@@ -818,26 +745,12 @@ function App() {
     };
     const start = () => {
       if (!raf) raf = requestAnimationFrame(tick);
-      syncAudios();
-    };
-    const onPause = () => syncAudios();
-    const onSeeked = () => {
-      // Align paused audio elements so a resume starts in sync.
-      if (perTrackOk.current && v.paused) {
-        for (const el of Object.values(trackAudioRefs.current)) {
-          if (el?.paused) el.currentTime = v.currentTime;
-        }
-      }
     };
     v.addEventListener("play", start);
-    v.addEventListener("pause", onPause);
-    v.addEventListener("seeked", onSeeked);
     start(); // autoPlay may already be running when the effect attaches
     return () => {
       cancelAnimationFrame(raf);
       v.removeEventListener("play", start);
-      v.removeEventListener("pause", onPause);
-      v.removeEventListener("seeked", onSeeked);
     };
   }, [selected, previewing, trimStart, trimEnd, loopPreview, playerReload]);
 
@@ -1033,9 +946,6 @@ function App() {
     const mem = audioMemory[clip.path];
     setAudioKeep(new Set(mem?.keep ?? [0]));
     setTrackGain(mem?.gain ?? {});
-    perTrackOk.current = false;
-    configuredTracks.current = new Set();
-    trackAudioRefs.current = {};
     setRenaming(false);
     media.load(clip.path,settings?.video_fps||30,roles=>{
       setAudioKeep(prev=>withoutOverlaps(mem?.keep?prev:new Set(streamsForIds(settings?.export_tracks??[0],roles)),roles));
@@ -1054,11 +964,8 @@ function App() {
   // (enabled via additionalBrowserArgs); WebView2 may only play the first
   // enabled track, so preview is a guide — export does the real mix.
   function syncPlaybackAudio() {
-    // The per-track mixer plays the audio; the video must stay silent.
-    if (perTrackOk.current) {
-      silenceVideoAudio();
-      return;
-    }
+    // TrackAudio plays the audio and keeps the video's own tracks off.
+    if (editorPlayback.mode === "elements") return;
     const list = (videoRef.current as unknown as { audioTracks?: { length: number; [i: number]: { enabled: boolean } } })
       ?.audioTracks;
     if (!list) return;
@@ -3148,8 +3055,7 @@ function App() {
                 onPlay={() => previewBoost.current.resume()}
                 controls
                 autoPlay
-                // Its volume/mute controls are the mixer's master.
-                onVolumeChange={() => applyTrackVolumes()}
+                // Its volume/mute controls are the mixer's master (TrackAudio).
                 onLoadStart={() => setNoVideo(false)}
                 onLoadedMetadata={(e) => {
                   const d = e.currentTarget.duration;
@@ -3200,19 +3106,20 @@ function App() {
                   </button>
                 </div>
               )}
-              {audioTracks > 1 &&
-                trackLabels(trackRoles).map((t) => (
-                  <audio
-                    key={`${selected.path}#track${t.i}`}
-                    ref={(el) => {
-                      trackAudioRefs.current[t.i] = el;
-                    }}
-                    crossOrigin="anonymous"
-                    src={convertFileSrc(selected.path)}
-                    preload="auto"
-                    onLoadedMetadata={(e) => configTrackAudio(e.currentTarget, t.i)}
-                  />
-                ))}
+              {/* Keyed apart from the <video> (shared sibling keys left stray
+                  videos behind), and remounted with it on a reload: its sync
+                  holds the video element it was given. */}
+              {editorPlayback.mode === "elements" && (
+                <TrackAudio
+                  key={`tracks:${selected.path}#${playerReload}`}
+                  video={videoRef}
+                  path={selected.path}
+                  tracks={editorPlayback.tracks}
+                  gain={trackGain}
+                  videoControls
+                  onPrep={setTrackPrep}
+                />
+              )}
             </div>
 
             <aside className="export-panel" aria-label="Export">
@@ -3641,6 +3548,7 @@ function App() {
                   .filter(Boolean)
                   .join(" · ")}
               </span>
+              {editorPlayback.mode === "elements" && trackPrep === "preparing" && <span className="ed-note" role="status">Preparing tracks... the first time takes a few seconds for a long clip.</span>}
               {audioNotice && <span className="ed-note" role="status" title={audioNotice}>{audioNotice}</span>}
               <span className="ed-keys">
                 <span><kbd>Space</kbd> play</span>

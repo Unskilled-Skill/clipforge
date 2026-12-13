@@ -372,13 +372,31 @@ test("repeated track switches keep the element count bounded", () => {
   assert.ok(made.every((el) => el.released));
 });
 
+// Keys of the elements rendered between two markers of a source file.
+async function keysBetween(file, from, to) {
+  const { readFileSync } = await import("node:fs");
+  const src = readFileSync(new URL(`../src/${file}`, import.meta.url), "utf8");
+  const start = src.indexOf(from);
+  const end = src.indexOf(to, start);
+  assert.ok(start >= 0 && end > start, `${file}: markers not found`);
+  const part = src.slice(start, end);
+  return { part, keys: [...part.matchAll(/<(\w+)[^>]*?\bkey=\{([^}]+)\}/gs)].map((m) => m[2].trim()) };
+}
+
 test("the match player's video and track audio never share a React key", async () => {
   // Siblings with one key made React leave a stray full-match <video> behind on
   // every mixer change (hundreds of decoders, tens of GB in the WebView).
-  const { readFileSync } = await import("node:fs");
-  const src = readFileSync(new URL("../src/MatchView.tsx", import.meta.url), "utf8");
-  const player = src.slice(src.indexOf('className="st-mv-player"'), src.indexOf('className="mv-side"'));
-  const keys = [...player.matchAll(/<(\w+)[^>]*?\bkey=\{([^}]+)\}/gs)].map((m) => m[2].trim());
+  const { keys } = await keysBetween("MatchView.tsx", 'className="st-mv-player"', 'className="mv-side"');
+  assert.ok(keys.length >= 2, `keys ${keys}`);
+  assert.equal(new Set(keys).size, keys.length, `duplicate keys: ${keys.join(" | ")}`);
+});
+
+test("the editor plays its tracks through TrackAudio, keyed apart from its video", async () => {
+  // The editor used to render one <audio> per track, each streaming the whole
+  // recording and nudged by a rAF loop that seeked them every drift.
+  const { part, keys } = await keysBetween("App.tsx", 'className="player-wrap"', 'className="export-panel"');
+  assert.match(part, /<TrackAudio\b/);
+  assert.doesNotMatch(part, /<audio\b/);
   assert.ok(keys.length >= 2, `keys ${keys}`);
   assert.equal(new Set(keys).size, keys.length, `duplicate keys: ${keys.join(" | ")}`);
 });
