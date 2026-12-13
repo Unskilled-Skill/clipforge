@@ -62,7 +62,7 @@ export interface Settings {
   auto_clip: boolean;
   auto_clip_delay_s: number;
   auto_clip_min_kills: number;
-  auto_clip_games: Record<string, { enabled: boolean; min_kills: number }>;
+  auto_clip_games: Record<string, AutoClipRule>;
   session_recording: boolean;
   session_highlights: boolean;
   valorant_match_check: boolean;
@@ -186,3 +186,11 @@ export function captureTestLabel(t: CaptureTest): string {
   if (t.reason === "admin") return " — game runs as admin: turn on Run with admin rights";
   return t.capturing ? " — capturing ✓" : " — not capturing ✗";
 }
+
+/** One game's auto-clip rule (`GameClipRule` in clips.rs). */
+export type AutoClipRule = {
+  enabled: boolean;
+  min_kills: number;
+  /** League: assists open a clip window too. Missing means on. */
+  assists?: boolean;
+};

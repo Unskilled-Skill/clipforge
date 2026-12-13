@@ -35,3 +35,13 @@ export function createSettingsWriter<T extends object>(load: () => Promise<T>, w
   // Call only after the queue drains and a backend reset succeeds.
   return Object.assign(save, { reset: () => { unsaved = {}; } });
 }
+
+/** A game's auto-clip rule with the backend's defaults filled in
+ *  (`Settings::clip_rule` in clips.rs). */
+export function autoClipRule(
+  settings: { auto_clip_games: Record<string, { enabled: boolean; min_kills: number; assists?: boolean }>; auto_clip_min_kills: number },
+  id: string,
+) {
+  const rule = settings.auto_clip_games[id] ?? { enabled: true, min_kills: id === "valorant" ? settings.auto_clip_min_kills : 1 };
+  return { ...rule, min_kills: Math.min(5, Math.max(1, rule.min_kills)), assists: rule.assists ?? true };
+}

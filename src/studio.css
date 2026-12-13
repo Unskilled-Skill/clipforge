@@ -941,6 +941,7 @@ input, textarea { caret-color: var(--st-accent); }
 .auto-clip-game { display: flex; align-items: center; gap: 14px; min-height: 52px; padding: 8px 0; border-top: 1px solid var(--st-line); }
 .auto-clip-game .toggle-text { flex: 1; min-width: 0; }
 .auto-clip-game select { flex: 0 0 210px; }
+.auto-clip-game .auto-clip-assists { display: flex; align-items: center; gap: 6px; font-size: 12px; color: var(--st-muted, #a1a1aa); white-space: nowrap; cursor: pointer; }
 
 /* First-run steps: done (teal tick), now (teal number), later (grey). */
 .st-first-steps > div > .st-step-num {

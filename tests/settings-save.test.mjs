@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { serializeWrites } from '../src/settings-save.ts';
+import { serializeWrites, autoClipRule } from '../src/settings-save.ts';
 
 test('settings writes finish in request order even when changes are made rapidly', async () => {
   const calls = []; let release;
@@ -53,4 +53,10 @@ test('successful reset discards retained failed edits before the next change', a
  await assert.rejects(save(backend,{...backend,enabled:true}));
  fail=false; backend={enabled:false,quality:60}; save.reset();
  assert.deepEqual(await save(backend,{...backend,quality:30}),{enabled:false,quality:30});
+});
+test('auto-clip rules fill in backend defaults, with League assists on unless switched off', () => {
+  const settings = { auto_clip_min_kills: 3, auto_clip_games: { lol: { enabled: true, min_kills: 9 }, dota2: { enabled: true, min_kills: 2, assists: false } } };
+  assert.deepEqual(autoClipRule(settings, 'lol'), { enabled: true, min_kills: 5, assists: true });
+  assert.deepEqual(autoClipRule(settings, 'valorant'), { enabled: true, min_kills: 3, assists: true });
+  assert.equal(autoClipRule(settings, 'dota2').assists, false);
 });

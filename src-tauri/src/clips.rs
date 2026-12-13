@@ -400,6 +400,9 @@ pub struct GameClipRule {
     pub enabled: bool,
     #[serde(default = "default_min_kills")]
     pub min_kills: u32,
+    /// League: assists open a clip window too. Ignored by other games.
+    #[serde(default = "default_true")]
+    pub assists: bool,
 }
 
 /// Stable id of a game with built-in auto-clip, from its exe. Other games
@@ -543,6 +546,7 @@ impl Settings {
         self.auto_clip_games.get(game).copied().unwrap_or(GameClipRule {
             enabled: true,
             min_kills: if game == "valorant" { self.auto_clip_min_kills } else { 1 },
+            assists: true,
         })
         .normalized()
     }
@@ -663,10 +667,12 @@ mod clip_rule_tests {
     fn games_default_to_every_kill_and_valorant_keeps_its_old_minimum() {
         let mut settings = Settings::default();
         settings.auto_clip_min_kills = 3;
-        assert_eq!(settings.clip_rule("valorant"), GameClipRule { enabled: true, min_kills: 3 });
-        assert_eq!(settings.clip_rule("cs2"), GameClipRule { enabled: true, min_kills: 1 });
-        settings.auto_clip_games.insert("valorant".into(), GameClipRule { enabled: false, min_kills: 0 });
-        assert_eq!(settings.clip_rule("valorant"), GameClipRule { enabled: false, min_kills: 1 });
+        assert_eq!(settings.clip_rule("valorant"), GameClipRule { enabled: true, min_kills: 3, assists: true });
+        assert_eq!(settings.clip_rule("cs2"), GameClipRule { enabled: true, min_kills: 1, assists: true });
+        settings.auto_clip_games.insert("valorant".into(), GameClipRule { enabled: false, min_kills: 0, assists: true });
+        assert_eq!(settings.clip_rule("valorant"), GameClipRule { enabled: false, min_kills: 1, assists: true });
+        let old: GameClipRule = serde_json::from_str(r#"{"enabled":true,"min_kills":2}"#).unwrap();
+        assert!(old.assists, "rules saved before assist clips default to on");
         assert_eq!(auto_clip_game_id("VALORANT-Win64-Shipping.exe"), "valorant");
         assert_eq!(auto_clip_game_id("League of Legends.exe"), "lol");
         assert_eq!(auto_clip_game_id("MyGame.exe"), "mygame.exe");

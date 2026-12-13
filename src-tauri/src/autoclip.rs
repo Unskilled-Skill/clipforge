@@ -213,6 +213,8 @@ struct Pending {
     round_kills: u32,
     /// Fewer counted kills than this and the window is dropped unsaved.
     min_kills: u32,
+    /// Assists in this window (League): any assist makes it worth saving.
+    assists: u32,
 }
 
 static PENDING: Mutex<Option<Pending>> = Mutex::new(None);
@@ -374,6 +376,17 @@ fn schedule_clip(app: &AppHandle, delay_s: f64) {
 /// counts kills; None for sources that only say "something happened".
 fn open_window(app: &AppHandle, delay_s: f64, counted: Option<(u32, u32)>) {
     record_kill();
+    arm_window(app, delay_s, |p| p.count_event(counted));
+}
+
+/// An assist (League): opens or extends the same window a kill does, so an
+/// assist next to a kill lands in one clip, but it isn't bookmarked as a
+/// kill and doesn't count toward a multikill minimum.
+fn open_assist_window(app: &AppHandle, delay_s: f64) {
+    arm_window(app, delay_s, |p| p.assists += 1);
+}
+
+fn arm_window(app: &AppHandle, delay_s: f64, count: impl FnOnce(&mut Pending)) {
     if highlights_instead(app) {
         // Bookmarked above; the session's highlights cut it after the match.
         *PENDING.lock().unwrap() = None;
@@ -385,10 +398,10 @@ fn open_window(app: &AppHandle, delay_s: f64, counted: Option<(u32, u32)>) {
     let mut pending = PENDING.lock().unwrap();
     let p = pending.get_or_insert_with(|| {
         let _ = app.emit("auto-clip-armed", ());
-        Pending { first: now, timing, deadline, kills: 0, round_kills: 0, min_kills: 1 }
+        Pending { first: now, timing, deadline, kills: 0, round_kills: 0, min_kills: 1, assists: 0 }
     });
     p.deadline = deadline;
-    p.count_event(counted);
+    count(p);
 }
 
 impl Pending {
@@ -398,6 +411,11 @@ impl Pending {
         self.round_kills = self.round_kills.max(round_kills);
         self.min_kills = min_kills;
     }
+    }
+
+    /// Kills meeting the minimum, or any assist, make the window worth saving.
+    fn worth_saving(&self) -> bool {
+        self.kills >= self.min_kills || self.assists > 0
     }
 }
 
@@ -519,7 +537,7 @@ pub async fn run(app: AppHandle) {
             match pending.as_ref() {
                 Some(p) if now >= p.deadline => {
                     let keep = window_length(p.first, now, p.timing);
-                    let worth = p.kills >= p.min_kills;
+                    let worth = p.worth_saving();
                     let due = (keep, p.kills, p.round_kills, p.timing.max);
                     *pending = None;
                     if !worth {
@@ -844,30 +862,43 @@ async fn poll_lol(app: &AppHandle, client: &reqwest::Client, delay_s: f64, _game
         return;
     };
     let last = LOL_LAST_EVENT.load(Ordering::Relaxed);
-    let mut newest = last;
-    let mut kills = 0;
+    let (newest, kills, assists) = lol_new_events(events, &me, last);
+    LOL_LAST_EVENT.store(newest, Ordering::Relaxed);
+    let rule = crate::clips::load_settings_inner(app).clip_rule("lol");
+    if rule.enabled {
+        for _ in 0..kills { open_window(app, delay_s, Some((0, rule.min_kills))); }
+        if rule.assists {
+            for _ in 0..assists { open_assist_window(app, delay_s); }
+        }
+    }
+}
+
+/// League events after `last`: (newest event id, our kills, our assists).
+/// The backlog on the first poll of a match (`last` < 0) only moves the id.
+/// Objectives we last-hit count as kills (Medal clips these as well); an
+/// assist is a champion kill we're listed on but didn't land.
+fn lol_new_events(events: &[serde_json::Value], me: &str, last: i64) -> (i64, u32, u32) {
+    let (mut newest, mut kills, mut assists) = (last, 0, 0);
     for event in events {
         let id = event["EventID"].as_i64().unwrap_or(-1);
         if id <= last {
             continue;
         }
         newest = newest.max(id);
-        // Skip the backlog on first poll of a match. Objectives we last-hit
-        // count too (Medal clips these as well).
-        let highlight = matches!(
-            event["EventName"].as_str(),
-            Some("ChampionKill" | "DragonKill" | "BaronKill" | "HeraldKill" | "HordeKill")
-        );
-        if last >= 0 && highlight && event["KillerName"].as_str() == Some(me.as_str())
-        {
+        if last < 0 {
+            continue;
+        }
+        let name = event["EventName"].as_str();
+        let ours = event["KillerName"].as_str() == Some(me);
+        if ours && matches!(name, Some("ChampionKill" | "DragonKill" | "BaronKill" | "HeraldKill" | "HordeKill")) {
             kills += 1;
+        } else if !ours && name == Some("ChampionKill")
+            && event["Assisters"].as_array().is_some_and(|a| a.iter().any(|x| x.as_str() == Some(me)))
+        {
+            assists += 1;
         }
     }
-    LOL_LAST_EVENT.store(newest, Ordering::Relaxed);
-    let rule = crate::clips::load_settings_inner(app).clip_rule("lol");
-    if rule.enabled {
-        for _ in 0..kills { open_window(app, delay_s, Some((0, rule.min_kills))); }
-    }
+    (newest, kills, assists)
 }
 
 /// GSI config telling a Valve game to POST `data` sections to us.
@@ -1016,12 +1047,41 @@ mod tests {
     #[test]
     fn every_event_can_save_and_batched_kills_keep_the_minimum() {
         let now = Instant::now();
-        let mut p = Pending { first: now, timing: timing("lol", 8.0), deadline: now, kills: 0, round_kills: 0, min_kills: 1 };
+        let mut p = Pending { first: now, timing: timing("lol", 8.0), deadline: now, kills: 0, round_kills: 0, min_kills: 1, assists: 0 };
         p.count_event(None);
         assert!(p.kills >= p.min_kills, "a goal/log/Medal event must be eligible to save");
         p.kills = 0;
         p.count_event(Some((0, 2))); p.count_event(Some((0, 2)));
         assert_eq!(p.kills, 2); assert!(p.kills >= p.min_kills);
+    }
+
+    #[test]
+    fn an_assist_saves_a_window_a_lone_kill_below_the_minimum_does_not() {
+        let now = Instant::now();
+        let mut p = Pending { first: now, timing: timing("lol", 8.0), deadline: now, kills: 0, round_kills: 0, min_kills: 1, assists: 0 };
+        p.count_event(Some((0, 3)));
+        assert!(!p.worth_saving(), "one kill under a 3-kill minimum is dropped");
+        p.assists += 1;
+        assert!(p.worth_saving(), "an assist in the same window keeps it");
+        assert_eq!(p.kills, 1, "assists don't count as kills");
+    }
+
+    #[test]
+    fn league_events_split_our_kills_and_assists() {
+        let ev = |id: i64, name: &str, killer: &str, assisters: &[&str]| serde_json::json!(
+            {"EventID": id, "EventName": name, "KillerName": killer, "Assisters": assisters});
+        let events = vec![
+            ev(0, "GameStart", "", &[]),
+            ev(1, "ChampionKill", "Me", &["Ally"]),
+            ev(2, "ChampionKill", "Ally", &["Me"]),
+            ev(3, "ChampionKill", "Me", &["Me"]),
+            ev(4, "DragonKill", "Ally", &["Me"]),
+            ev(5, "ChampionKill", "Enemy", &["Other"]),
+            ev(6, "BaronKill", "Me", &[]),
+        ];
+        assert_eq!(lol_new_events(&events, "Me", 0), (6, 3, 1));
+        assert_eq!(lol_new_events(&events, "Me", 2), (6, 2, 0), "only events after the last seen id");
+        assert_eq!(lol_new_events(&events, "Me", -1), (6, 0, 0), "the first poll skips the backlog");
     }
 
     #[test]

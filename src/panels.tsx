@@ -8,8 +8,9 @@ import type { Dispatch, ReactNode, SetStateAction } from "react";
 import { confirmDialog, invoke, listen, openDialog, openUrl } from "./tauri-shim";
 import appIcon from "./assets/logo.svg";
 import { blacklistApp, isDiscordApp } from "./app-blacklist";
-import type { AudioDevice, AudioDevices, BackupStatus, CaptureTest, Diagnostics, GameSource, HealthItem, ObsStatus, RunningApp, Settings, SetupStatus, SupervisorState } from "./types";
+import type { AudioDevice, AudioDevices, AutoClipRule, BackupStatus, CaptureTest, Diagnostics, GameSource, HealthItem, ObsStatus, RunningApp, Settings, SetupStatus, SupervisorState } from "./types";
 import { captureTestLabel } from "./types";
+import { autoClipRule } from "./settings-save";
 
 // Backend save echoes must not replace text being edited before its blur save.
 function useSettingDraft<T>(value: T) {
@@ -1398,8 +1399,8 @@ export function SettingsPage(props: {
               Kills are marked on every recording and become highlights. Switch a game off to skip it. Multikill clips are named 2K, 3K, 4K or ACE. With a round minimum, the whole round is saved as one clip when it ends.
             </span>
             {AUTO_CLIP_GAMES.map((g) => {
-              const rule = settings.auto_clip_games[g.id] ?? { enabled: true, min_kills: g.id === "valorant" ? settings.auto_clip_min_kills : 1 };
-              const save = (next: { enabled: boolean; min_kills: number }) =>
+              const rule = autoClipRule(settings, g.id);
+              const save = (next: AutoClipRule) =>
                 saveSettings({ ...settings, auto_clip_games: { ...settings.auto_clip_games, [g.id]: next } });
               return (
                 <div className="auto-clip-game" key={g.id}>
@@ -1411,13 +1412,23 @@ export function SettingsPage(props: {
                     <select
                       className="audio-select"
                       aria-label={`${g.name}: what to clip`}
-                      value={Math.min(5, Math.max(1, rule.min_kills))}
+                      value={rule.min_kills}
                       onChange={(e) => save({ ...rule, min_kills: Number(e.target.value) })}
                     >
                       {(g.minimum === "round" ? ROUND_MINIMUMS : STREAK_MINIMUMS).map(([v, label]) => (
                         <option key={v} value={v}>{label}</option>
                       ))}
                     </select>
+                  )}
+                  {g.id === "lol" && rule.enabled && (
+                    <label className="auto-clip-assists" title="Assists open a clip too; one next to a kill joins the same clip">
+                      <input
+                        type="checkbox"
+                        checked={rule.assists}
+                        onChange={(e) => save({ ...rule, assists: e.target.checked })}
+                      />
+                      Assists
+                    </label>
                   )}
                   <button
                     className={`switch ${rule.enabled ? "on" : ""}`}
