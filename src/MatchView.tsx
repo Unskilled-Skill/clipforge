@@ -15,7 +15,7 @@ import { ChampionIcon } from "./champion-icon";
 import { matchesHighlightSearch } from "./clip-presentation";
 import { killEvents, matchMoments, playingHighlightIndex, alignGeneratedHighlights, isPlayerKill, parseHiddenMarks, visibleMoments, type MarkKind, type Moment, type MomentKind } from "./kill-overview";
 import { KillOverview, MomentIcon, MOMENT_NAMES } from "./KillOverview";
-import { TrackAudio, tracksOf } from "./TrackAudio";
+import { TrackAudio, tracksOf, type TrackPrep } from "./TrackAudio";
 import { Booster, MAX_GAIN, trackPlayback } from "./track-playback";
 import { playerLog, watchVideo } from "./player-diag";
 import "./clip-lightbox.css";
@@ -143,6 +143,8 @@ export function MatchView({ runs, initialRun, game, icon, starred, onStar, onEdi
   const [mixes, setMixes] = useState<MatchMixes>(loadMatchMixes);
   const [mixerReady, setMixerReady] = useState(false);
   const [frameFor, setFrameFor] = useState<string | null>(null);
+  // The mixer's per-track files: being made the first time a recording plays them.
+  const [trackPrep, setTrackPrep] = useState<TrackPrep | null>(null);
   // A cached file can reach its first frame before the media listeners attach.
   useEffect(() => { const v = video.current; if (source && v && v.readyState >= 2) setFrameFor(source.clip.path); }, [source?.clip.path]);
   useEffect(() => {
@@ -229,7 +231,7 @@ export function MatchView({ runs, initialRun, game, icon, starred, onStar, onEdi
   // Silent while TrackAudio plays the tracks (it mutes the video too).
   const videoVolume = playback.mode === "video" ? playback.volume : 0;
   // Past 100% the video's sound goes through Web Audio (see Booster).
-  const videoBoost = useRef(new Booster<HTMLVideoElement>());
+  const videoBoost = useRef(new Booster<HTMLVideoElement>(undefined, (msg) => playerLog("video", msg)));
   useEffect(() => {
     const v = video.current;
     if (!v) return;
@@ -572,7 +574,10 @@ export function MatchView({ runs, initialRun, game, icon, starred, onStar, onEdi
           }}
         />
         {/* The video plays its default track (the mix) itself; separate elements only for any other mix. */}
-        {playback.mode === "elements" && <TrackAudio key={source.clip.path} video={video} path={source.clip.path} tracks={playback.tracks} gain={gain} />}
+        {/* Its key must differ from the <video>'s: siblings sharing a key made React
+            leave a stray copy of the video behind on every mixer change (578 full-match
+            decoders after 80 switches: tens of GB, and a second frame on screen). */}
+        {playback.mode === "elements" && <TrackAudio key={`tracks:${source.clip.path}`} video={video} path={source.clip.path} tracks={playback.tracks} gain={gain} onPrep={setTrackPrep} />}
       </div>
 
       {/* Beside the video: rounds for round games, otherwise the kill feed
@@ -704,6 +709,7 @@ export function MatchView({ runs, initialRun, game, icon, starred, onStar, onEdi
                     );
                   })}
                   <datalist id="mv-gain-ticks"><option value={1} /></datalist>
+                  {playback.mode === "elements" && trackPrep === "preparing" && <p className="mv-mixer-note" role="status">Preparing tracks... the first time takes a few seconds for a long match.</p>}
                   <p className="mv-mixer-note">Mix holds every track, so it plays alone. Up to 200% for quiet recordings. Saved for this recording.</p>
                 </div>
               )}

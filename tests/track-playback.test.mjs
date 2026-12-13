@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { clampGain, clampBoost, trackPlayback, MediaPool, Booster, MAX_GAIN } from "../src/track-playback.ts";
+import { clampGain, clampBoost, trackPlayback, MediaPool, Booster, MAX_GAIN, TrackSync, livePoolElements, SYNC_SETTLE_MS, SYNC_COOLDOWN_MS } from "../src/track-playback.ts";
 
 test("clampGain keeps volume in 0..1 and defaults bad values to 1", () => {
   assert.equal(clampGain(undefined), 1);
@@ -171,4 +171,214 @@ test("Booster falls back to 100% when an element can't be captured", () => {
   assert.equal(b.has(el), false);
   assert.equal(stats.gains, 0);
   assert.equal(new Booster(() => null).has(el), false);
+});
+
+// --- TrackSync: the video is the one clock ---
+
+function fakeTimers() {
+  let t = 0, id = 0;
+  const timeouts = new Map(), intervals = new Map();
+  return {
+    now: () => t,
+    setTimeout(fn, ms) { timeouts.set(++id, { fn, at: t + ms }); return id; },
+    clearTimeout(i) { timeouts.delete(i); },
+    setInterval(fn, ms) { intervals.set(++id, { fn, ms, next: t + ms }); return id; },
+    clearInterval(i) { intervals.delete(i); },
+    advance(ms) {
+      const end = t + ms;
+      for (;;) {
+        let best = null;
+        for (const [k, o] of timeouts) if (o.at <= end && (!best || o.at < best.at)) best = { k, at: o.at, fn: o.fn, once: true };
+        for (const [k, o] of intervals) if (o.next <= end && (!best || o.next < best.at)) best = { k, at: o.next, fn: o.fn, once: false };
+        if (!best) break;
+        t = best.at;
+        if (best.once) timeouts.delete(best.k); else intervals.get(best.k).next += intervals.get(best.k).ms;
+        best.fn();
+      }
+      t = end;
+    },
+    pending: () => timeouts.size,
+  };
+}
+
+function fakeVideo() {
+  const handlers = new Map();
+  const v = {
+    paused: true, seeking: false, playbackRate: 1, readyState: 4,
+    writes: 0, _t: 0,
+    get currentTime() { return this._t; },
+    set currentTime(x) { this.writes++; this._t = x; },
+    addEventListener(type, fn) { (handlers.get(type) ?? handlers.set(type, new Set()).get(type)).add(fn); },
+    removeEventListener(type, fn) { handlers.get(type)?.delete(fn); },
+    emit(type) { for (const fn of handlers.get(type) ?? []) fn(); },
+    listeners: () => [...handlers.values()].reduce((n, s) => n + s.size, 0),
+    // Clock moves without writes (playback).
+    tick(dt) { this._t += dt; },
+  };
+  return v;
+}
+
+function fakeTrack(t = 0) {
+  return {
+    _t: t, seeks: 0, paused: true, seeking: false, readyState: 4, playbackRate: 1,
+    get currentTime() { return this._t; },
+    set currentTime(x) { this.seeks++; this._t = x; },
+    play() { this.paused = false; return Promise.resolve(); },
+    pause() { this.paused = true; },
+  };
+}
+
+/** A timeline drag: seeking/seeked/playing per step, as the log showed. */
+function drag(v, timers, targets, gapMs = 100) {
+  for (const t of targets) {
+    v.seeking = true; v.emit("seeking");
+    v._t = t;
+    v.seeking = false; v.emit("seeked"); v.emit("playing");
+    timers.advance(gapMs);
+  }
+}
+
+test("track sync never moves the video", () => {
+  const timers = fakeTimers();
+  const v = fakeVideo();
+  const tracks = [fakeTrack(), fakeTrack(5)];
+  const s = new TrackSync(v, () => tracks, { timers });
+  v.paused = false; v.emit("play"); v.emit("playing");
+  drag(v, timers, [436, 434, 432, 434, 436, 434, 432, 428, 428.2]);
+  timers.advance(10_000);
+  for (const tr of tracks) tr._t += 4; // tracks drift far off
+  timers.advance(10_000);
+  v.emit("waiting"); v.emit("playing"); v.emit("pause"); v.emit("ratechange");
+  s.join(tracks[0]);
+  s.dispose();
+  assert.equal(v.writes, 0);
+});
+
+test("a timeline drag moves each track once, after it settles", () => {
+  const timers = fakeTimers();
+  const v = fakeVideo();
+  const tracks = [fakeTrack(), fakeTrack()];
+  new TrackSync(v, () => tracks, { timers });
+  v.paused = false;
+  drag(v, timers, [302, 304, 322, 330, 336, 346, 358, 366, 374, 384, 388, 392], 100);
+  // Mid-drag: no track seeks yet, and none plays the stale spot.
+  assert.deepEqual(tracks.map((t) => t.seeks), [0, 0]);
+  assert.ok(tracks.every((t) => t.paused));
+  timers.advance(SYNC_SETTLE_MS);
+  assert.deepEqual(tracks.map((t) => t.seeks), [1, 1]);
+  assert.ok(tracks.every((t) => t._t === 392 && !t.paused));
+});
+
+test("no re-seek within tolerance, and drift resyncs at most once per cooldown", () => {
+  const timers = fakeTimers();
+  const v = fakeVideo();
+  const tr = fakeTrack(100.1);
+  v._t = 100;
+  new TrackSync(v, () => [tr], { timers });
+  v.paused = false; v.emit("playing");
+  assert.equal(tr.seeks, 0, "0.1 s off is in step");
+  for (let i = 0; i < 20; i++) { v.tick(1); tr._t += 1.02; timers.advance(1000); }
+  // ~0.4 s off after a few seconds: one resync, then it holds.
+  const first = tr.seeks;
+  assert.ok(first >= 1 && first <= 2, `seeks ${first}`);
+  // A player that always lands late reads as drift each check; the cooldown caps it.
+  const lagging = fakeTrack(0);
+  const timers2 = fakeTimers();
+  const v2 = Object.assign(fakeVideo(), { paused: false, _t: 50 });
+  Object.defineProperty(lagging, "currentTime", { get() { return v2._t - 1; }, set() { this.seeks++; } });
+  new TrackSync(v2, () => [lagging], { timers: timers2 });
+  const before = lagging.seeks;
+  timers2.advance(30_000);
+  assert.ok(lagging.seeks - before <= Math.ceil(30_000 / SYNC_COOLDOWN_MS), `seeks ${lagging.seeks - before}`);
+});
+
+test("players still loading or seeking are left alone", () => {
+  const timers = fakeTimers();
+  const v = Object.assign(fakeVideo(), { _t: 200 });
+  const loading = Object.assign(fakeTrack(0), { readyState: 0 });
+  const busy = Object.assign(fakeTrack(0), { seeking: true });
+  new TrackSync(v, () => [loading, busy], { timers });
+  v.paused = false; v.emit("playing");
+  timers.advance(5000);
+  assert.equal(loading.seeks + busy.seeks, 0);
+});
+
+test("dispose removes every listener and timer", () => {
+  const timers = fakeTimers();
+  const v = fakeVideo();
+  const s = new TrackSync(v, () => [fakeTrack()], { timers });
+  v.emit("seeked");
+  s.dispose();
+  assert.equal(v.listeners(), 0);
+  assert.equal(timers.pending(), 0);
+});
+
+test("waiting/playing churn never re-seeks the tracks", () => {
+  const timers = fakeTimers();
+  const v = Object.assign(fakeVideo(), { paused: false, _t: 300 });
+  const tracks = [fakeTrack(300), fakeTrack(300.1)];
+  const s = new TrackSync(v, () => tracks, { timers });
+  for (let i = 0; i < 50; i++) {
+    v.readyState = 2; v.emit("waiting");
+    v.tick(0.05); // the video creeps on while the tracks hold
+    v.readyState = 4; v.emit("playing");
+  }
+  assert.deepEqual(tracks.map((t) => t.seeks), [0, 0]);
+  assert.ok(tracks.every((t) => !t.paused), "playing resumes them");
+  // Buffering: no drift correction until the video plays steadily again.
+  for (const t of tracks) t._t = 0;
+  v.readyState = 2;
+  timers.advance(5000);
+  assert.deepEqual(tracks.map((t) => t.seeks), [0, 0]);
+  v.readyState = 4;
+  timers.advance(1000);
+  assert.deepEqual(tracks.map((t) => t.seeks), [1, 1]);
+  s.dispose();
+  assert.equal(v.writes, 0);
+});
+
+test("drift waits while any player is still seeking", () => {
+  const timers = fakeTimers();
+  const v = Object.assign(fakeVideo(), { paused: false, _t: 100 });
+  const late = fakeTrack(90);
+  const busy = Object.assign(fakeTrack(100), { seeking: true });
+  new TrackSync(v, () => [late, busy], { timers });
+  timers.advance(5000);
+  assert.equal(late.seeks, 0);
+  busy.seeking = false;
+  timers.advance(1000);
+  assert.equal(late.seeks, 1);
+});
+
+function stubMedia() {
+  const el = { src: "x", released: false, pause() {}, removeAttribute(n) { if (n === "src") el.src = ""; }, load() { el.released = el.src === ""; }, remove() {} };
+  return el;
+}
+
+test("repeated track switches keep the element count bounded", () => {
+  const made = [];
+  const pool = new MediaPool((t) => { const el = stubMedia(t); made.push(el); return el; });
+  const base = livePoolElements();
+  const choices = [[1], [2], [1, 2], [3], [1, 2, 3], [], [1], [0, 3], [2]];
+  for (let i = 0; i < 400; i++) {
+    const want = choices[i % choices.length];
+    pool.sync(want);
+    assert.equal(pool.all().length, want.length);
+    assert.ok(livePoolElements() - base <= 4, `live ${livePoolElements() - base}`);
+  }
+  pool.releaseAll();
+  assert.equal(livePoolElements(), base);
+  // Every element let go was stopped and its stream dropped.
+  assert.ok(made.every((el) => el.released));
+});
+
+test("the match player's video and track audio never share a React key", async () => {
+  // Siblings with one key made React leave a stray full-match <video> behind on
+  // every mixer change (hundreds of decoders, tens of GB in the WebView).
+  const { readFileSync } = await import("node:fs");
+  const src = readFileSync(new URL("../src/MatchView.tsx", import.meta.url), "utf8");
+  const player = src.slice(src.indexOf('className="st-mv-player"'), src.indexOf('className="mv-side"'));
+  const keys = [...player.matchAll(/<(\w+)[^>]*?\bkey=\{([^}]+)\}/gs)].map((m) => m[2].trim());
+  assert.ok(keys.length >= 2, `keys ${keys}`);
+  assert.equal(new Set(keys).size, keys.length, `duplicate keys: ${keys.join(" | ")}`);
 });

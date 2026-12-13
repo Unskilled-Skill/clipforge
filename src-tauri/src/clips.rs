@@ -1442,6 +1442,7 @@ fn remove_clip_leftovers(app: &AppHandle, path: &str) {
             let _ = std::fs::remove_file(reel);
         }
         for i in 0..6 {
+            let _ = std::fs::remove_file(track_file(&thumbs, &stem, i));
             let _ = std::fs::remove_file(thumbs.join(format!("{stem}.wave{i}.png")));
             let _ = std::fs::remove_file(thumbs.join(format!("{stem}.wavet{i}.png")));
         }
@@ -2088,6 +2089,69 @@ fn gen_filmstrip_blocking(input: String) -> Result<String, String> {
     Ok(out.to_string_lossy().replace('\\', "/"))
 }
 
+/// Audio tracks of a recording as small files of their own, for the match
+/// view's mixer: `.thumbs/<key>.a<N>.m4a`, one per audio stream, stream-copied
+/// (no re-encode) in one ffmpeg pass. Playing a track off the full recording
+/// meant one more reader of a multi-GB video file per heard track, all
+/// seeking alongside the video; these are a few MB each. Index = stream
+/// order, as the video's own audio tracks.
+#[tauri::command]
+pub async fn extract_audio_tracks(input: String) -> Result<Vec<String>, String> {
+    blocking(move || extract_audio_tracks_blocking(input)).await
+}
+
+/// Track files for `key`, stream 0 upward.
+pub(crate) fn track_file(thumbs: &std::path::Path, key: &str, i: u32) -> PathBuf {
+    thumbs.join(format!("{key}.a{i}.m4a"))
+}
+
+/// A cached track file is good while it is at least as new as its recording.
+fn track_file_fresh(out: &std::path::Path, input: &std::path::Path) -> bool {
+    let m = |p: &std::path::Path| std::fs::metadata(p).and_then(|m| m.modified()).ok();
+    match (m(out), m(input)) {
+        (Some(o), Some(i)) => o >= i && std::fs::metadata(out).map(|m| m.len() > 0).unwrap_or(false),
+        _ => false,
+    }
+}
+
+// One extraction at a time: a StrictMode remount or a second mixer open
+// would otherwise race two ffmpeg writers onto the same files.
+static EXTRACT_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+fn extract_audio_tracks_blocking(input: String) -> Result<Vec<String>, String> {
+    let _guard = EXTRACT_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let ffmpeg = find_ffmpeg().ok_or("ffmpeg not found")?;
+    let input_path = PathBuf::from(&input);
+    let dir = input_path.parent().ok_or("bad path")?.join(".thumbs");
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    let key = cache_key(&input_path);
+    let count = audio_stream_count(&ffmpeg, &input);
+    let outs: Vec<PathBuf> = (0..count).map(|i| track_file(&dir, &key, i)).collect();
+    if outs.iter().all(|o| track_file_fresh(o, &input_path)) {
+        return Ok(outs.iter().map(|o| o.to_string_lossy().replace('\\', "/")).collect());
+    }
+    // Write under temporary names, then rename: a half-written file must
+    // never pass for a finished track.
+    let parts: Vec<PathBuf> = (0..count).map(|i| dir.join(format!("{key}.a{i}.part.m4a"))).collect();
+    let mut cmd = ffmpeg_cmd(&ffmpeg);
+    cmd.args(["-hide_banner", "-loglevel", "error", "-y", "-i", &input]);
+    for (i, part) in parts.iter().enumerate() {
+        cmd.args(["-map", &format!("0:a:{i}"), "-c", "copy", "-vn", "-sn", "-dn", "-f", "mp4"]).arg(part);
+    }
+    let started = std::time::Instant::now();
+    let result = cmd.output().map_err(|e| e.to_string())?;
+    if !result.status.success() {
+        for part in &parts { let _ = std::fs::remove_file(part); }
+        return Err(String::from_utf8_lossy(&result.stderr).trim().to_string());
+    }
+    for (part, out) in parts.iter().zip(&outs) {
+        std::fs::rename(part, out).map_err(|e| e.to_string())?;
+    }
+    let bytes: u64 = outs.iter().filter_map(|o| std::fs::metadata(o).ok()).map(|m| m.len()).sum();
+    crate::logs::line(&format!("player: extracted {count} audio tracks of {} in {:.1}s ({} MB)", input_path.file_name().unwrap_or_default().to_string_lossy(), started.elapsed().as_secs_f64(), bytes / 1_000_000));
+    Ok(outs.iter().map(|o| o.to_string_lossy().replace('\\', "/")).collect())
+}
+
 /// Reel frames for a clip: one per ~3 s, at least 10, at most 60.
 fn reel_frames(duration: f64) -> u32 {
     ((duration / 3.0).round() as u32).clamp(10, 60)
@@ -2708,4 +2772,30 @@ mod audit_regressions {
         );
     }
 
+}
+
+#[cfg(test)]
+mod track_files {
+    use super::*;
+
+    /// Real-file smoke test: CLIPFORGE_SMOKE_TRACKS=<recording> cargo test extract_real -- --ignored --nocapture
+    #[test]
+    #[ignore]
+    fn extract_real_recording_tracks() {
+        let input = std::env::var("CLIPFORGE_SMOKE_TRACKS").expect("set CLIPFORGE_SMOKE_TRACKS");
+        let t = std::time::Instant::now();
+        let out = extract_audio_tracks_blocking(input.clone()).expect("extract");
+        let first = t.elapsed();
+        let ffmpeg = find_ffmpeg().unwrap();
+        assert_eq!(out.len() as u32, audio_stream_count(&ffmpeg, &input));
+        for o in &out {
+            let len = std::fs::metadata(o).unwrap().len();
+            assert!(len > 0, "{o} empty");
+            assert_eq!(audio_stream_count(&ffmpeg, o), 1, "{o}");
+            println!("{o}: {} KB", len / 1024);
+        }
+        let t = std::time::Instant::now();
+        assert_eq!(extract_audio_tracks_blocking(input).unwrap(), out);
+        println!("first {:.1}s, cached {:.3}s", first.as_secs_f64(), t.elapsed().as_secs_f64());
+    }
 }

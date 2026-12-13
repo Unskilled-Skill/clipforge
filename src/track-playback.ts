@@ -39,6 +39,10 @@ export interface PoolMedia {
   remove(): void;
 }
 
+let poolLive = 0;
+/** Media elements alive across every pool (for the leak log and tests). */
+export const livePoolElements = () => poolLive;
+
 /// One media element per track, made once and reused, released for certain.
 /// React refs are nulled before effect cleanups run, so cleanup that reads
 /// refs misses the elements: the pool keeps its own list instead.
@@ -55,6 +59,7 @@ export class MediaPool<T extends PoolMedia> {
     if (!el) {
       el = this.create(track);
       this.els.set(track, el);
+      poolLive++;
     }
     return el;
   }
@@ -83,6 +88,7 @@ export class MediaPool<T extends PoolMedia> {
     const el = this.els.get(track);
     if (!el) return;
     this.els.delete(track);
+    poolLive--;
     try {
       el.pause();
       el.removeAttribute("src");
@@ -156,8 +162,10 @@ export function sharedAudioContext(): BoostContext | null {
 export class Booster<E extends { volume: number }> {
   private readonly graphs = new Map<E, Graph>();
   private readonly context: () => BoostContext | null;
-  constructor(context: () => BoostContext | null = sharedAudioContext) {
+  private readonly log: (msg: string) => void;
+  constructor(context: () => BoostContext | null = sharedAudioContext, log: (msg: string) => void = () => {}) {
     this.context = context;
+    this.log = log;
   }
 
   /** Play `el` at `value` (1 = 100%, clamped to 0..MAX_GAIN). */
@@ -191,7 +199,7 @@ export class Booster<E extends { volume: number }> {
 
   private build(el: E): Graph | null {
     const ctx = this.context();
-    if (!ctx) return null;
+    if (!ctx) { this.log("boost unavailable: no Web Audio"); return null; }
     const nodes: BoostNode[] = [];
     try {
       const source = ctx.createMediaElementSource(el as never);
@@ -211,8 +219,10 @@ export class Booster<E extends { volume: number }> {
       limiter.connect(ctx.destination as never);
       const graph = { ctx, nodes, gain: gain.gain };
       this.graphs.set(el, graph);
+      this.log(`boost graph built (${this.graphs.size} boosted, context ${ctx.state})`);
       return graph;
-    } catch {
+    } catch (e) {
+      this.log(`boost failed, staying at 100%: ${e instanceof Error ? e.message : String(e)}`);
       // Already captured, or no Web Audio: stay at 100% at most.
       for (const n of nodes) try { n.disconnect(); } catch { /* not connected */ }
       return null;
@@ -231,5 +241,159 @@ export class Booster<E extends { volume: number }> {
   /** Release every element `gone` says is thrown away. */
   releaseWhere(gone: (el: E) => boolean): void {
     for (const el of [...this.graphs.keys()]) if (gone(el)) this.release(el);
+  }
+}
+
+/** What TrackSync reads from the video. It never writes the video: the video
+ *  is the one clock, track players follow it. */
+export interface SyncClock {
+  readonly currentTime: number;
+  readonly paused: boolean;
+  readonly seeking: boolean;
+  readonly playbackRate: number;
+  readonly readyState: number;
+  addEventListener(type: string, fn: () => void): void;
+  removeEventListener(type: string, fn: () => void): void;
+}
+
+/** A track player that follows the clock. */
+export interface SyncFollower {
+  currentTime: number;
+  playbackRate: number;
+  readonly paused: boolean;
+  readonly seeking: boolean;
+  readonly readyState: number;
+  play(): Promise<void> | void;
+  pause(): void;
+}
+
+export interface SyncTimers {
+  now(): number;
+  setTimeout(fn: () => void, ms: number): unknown;
+  clearTimeout(id: unknown): void;
+  setInterval(fn: () => void, ms: number): unknown;
+  clearInterval(id: unknown): void;
+}
+
+const realTimers: SyncTimers = {
+  now: () => performance.now(),
+  setTimeout: (fn, ms) => setTimeout(fn, ms),
+  clearTimeout: (id) => clearTimeout(id as ReturnType<typeof setTimeout>),
+  setInterval: (fn, ms) => setInterval(fn, ms),
+  clearInterval: (id) => clearInterval(id as ReturnType<typeof setInterval>),
+};
+
+/** Drift a track player may have before it is seeked back into step. */
+export const SYNC_TOLERANCE = 0.3;
+/** After a video seek, wait this long for the next one before moving the
+ *  track players: a timeline drag fires dozens of seeks a second, and each
+ *  track seek is a fresh read of the whole recording. */
+export const SYNC_SETTLE_MS = 250;
+/** A player just seeked is not re-seeked for drift until this has passed:
+ *  one that lands late would otherwise read as drift and seek forever. */
+export const SYNC_COOLDOWN_MS = 3000;
+
+/// Keeps track players in step with a video: play, pause, speed, seeks once a
+/// drag settles, and drift beyond SYNC_TOLERANCE (at most once per cooldown).
+export class TrackSync<F extends SyncFollower> {
+  private readonly clock: SyncClock;
+  private readonly followers: () => F[];
+  private readonly timers: SyncTimers;
+  private readonly log: (msg: string) => void;
+  private readonly lastSeek = new WeakMap<F, number>();
+  private settle: unknown = null;
+  private drift: unknown = null;
+  private readonly off: (() => void)[] = [];
+
+  constructor(clock: SyncClock, followers: () => F[], opts: { timers?: SyncTimers; log?: (msg: string) => void } = {}) {
+    this.clock = clock;
+    this.followers = followers;
+    this.timers = opts.timers ?? realTimers;
+    this.log = opts.log ?? (() => {});
+    const on = (type: string, fn: () => void) => {
+      clock.addEventListener(type, fn);
+      this.off.push(() => clock.removeEventListener(type, fn));
+    };
+    on("play", () => this.play());
+    on("playing", () => this.play());
+    on("pause", () => this.pauseAll());
+    on("waiting", () => this.pauseAll());
+    // A seek under way: hold the players (they'd play the old spot) and wait.
+    on("seeking", () => { this.cancelSettle(); this.pauseAll(); });
+    on("seeked", () => this.scheduleSettle());
+    on("ratechange", () => { for (const f of this.followers()) f.playbackRate = clock.playbackRate; });
+    // Drift is only judged on steady playback: never while the video is
+    // seeking, buffering (readyState < 3) or settling, nor while a player is
+    // still seeking from the last correction.
+    this.drift = this.timers.setInterval(() => {
+      if (clock.paused || clock.seeking || clock.readyState < 3 || this.settle != null) return;
+      if (this.followers().some((f) => f.seeking)) return;
+      this.align(false);
+    }, 1000);
+    if (!clock.paused) this.play();
+  }
+
+  /** Bring a newly ready player to the clock. */
+  join(f: F): void {
+    f.playbackRate = this.clock.playbackRate;
+    this.seek(f, "join");
+    if (!this.clock.paused && !this.clock.seeking) void Promise.resolve(f.play()).catch(() => {});
+  }
+
+  /** Play/playing only resume the players: no seeks. The video says
+   *  "playing" after every buffering stall and every step of a drag; seeking
+   *  the players each time made them re-read the recording while the video
+   *  starved, which stalled it again (waiting -> playing -> seek -> waiting).
+   *  Seeks follow "seeked" (once settled), joins and real drift only. */
+  private play(): void {
+    if (this.clock.seeking || this.settle != null) return;
+    for (const f of this.followers()) if (f.paused) void Promise.resolve(f.play()).catch(() => {});
+  }
+
+  private pauseAll(): void {
+    for (const f of this.followers()) if (!f.paused) f.pause();
+  }
+
+  private scheduleSettle(): void {
+    this.cancelSettle();
+    this.settle = this.timers.setTimeout(() => {
+      this.settle = null;
+      if (this.clock.seeking) return;
+      this.align(true);
+      if (!this.clock.paused) this.play();
+    }, SYNC_SETTLE_MS);
+  }
+
+  private cancelSettle(): void {
+    if (this.settle != null) this.timers.clearTimeout(this.settle);
+    this.settle = null;
+  }
+
+  /** `force`: after a seek settles, every player out of tolerance moves now.
+   *  Otherwise (drift check) a player moves only once per cooldown. */
+  private align(force: boolean): void {
+    const now = this.timers.now();
+    for (const f of this.followers()) {
+      // Seeking, or nothing loaded yet: its time means nothing.
+      if (f.seeking || f.readyState < 1) continue;
+      const off = Math.abs(f.currentTime - this.clock.currentTime);
+      if (off <= SYNC_TOLERANCE) continue;
+      if (!force && now - (this.lastSeek.get(f) ?? -Infinity) < SYNC_COOLDOWN_MS) continue;
+      this.seek(f, force ? "seek" : `drift ${off.toFixed(2)}s`);
+    }
+  }
+
+  private seek(f: F, why: string): void {
+    this.lastSeek.set(f, this.timers.now());
+    if (why.startsWith("drift")) this.log(`resync ${why}`);
+    f.currentTime = this.clock.currentTime;
+  }
+
+  dispose(): void {
+    this.cancelSettle();
+    if (this.drift != null) this.timers.clearInterval(this.drift);
+    for (const off of this.off) off();
+    this.off.length = 0;
+    this.pauseAll();
   }
 }

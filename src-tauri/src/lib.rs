@@ -577,6 +577,7 @@ pub fn run() {
             clips::disk_free,
             clips::copy_clip,
             clips::gen_filmstrip,
+            clips::extract_audio_tracks,
             setup::setup_status,
             setup::winget_install,
             setup::launch_obs,

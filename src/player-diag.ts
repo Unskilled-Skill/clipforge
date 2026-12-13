@@ -15,7 +15,7 @@ const fmt = (t: number) => (Number.isFinite(t) ? t.toFixed(2) : String(t));
 const state = (v: HTMLMediaElement) => `t=${fmt(v.currentTime)} rs=${v.readyState} ns=${v.networkState}${v.paused ? " paused" : ""}${v.seeking ? " seeking" : ""}`;
 
 /** Log a video's media events; returns a detach function. */
-export function watchVideo(v: HTMLVideoElement, name: string): () => void {
+export function watchVideo(v: HTMLMediaElement, name: string): () => void {
   const events = ["loadstart", "loadedmetadata", "emptied", "abort", "stalled", "waiting", "playing", "play", "pause", "seeking", "seeked", "ended", "error"] as const;
   let last = v.currentTime;
   let seekStarted = 0;
